@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thread de Vaguinhas · @HTMLUIZA</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="watercolor-backdrop" aria-hidden="true"></div>
+  <div id="petalsLayer" class="petals-layer" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <header class="hero-banner">
+      <div class="hero-brand">
+        <h1>Thread de Vaguinhas</h1>
+        <a
+          class="handle-pill"
+          href="https://x.com/htmluiza"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Abrir @HTMLUIZA no X/Twitter"
+        >
+          <span class="bird-circle" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+              <path d="M22.46 6c-.77.35-1.6.58-2.46.69a4.3 4.3 0 0 0 1.88-2.38 8.59 8.59 0 0 1-2.72 1.04 4.28 4.28 0 0 0-7.29 3.9A12.14 12.14 0 0 1 3.15 4.9a4.28 4.28 0 0 0 1.32 5.71 4.24 4.24 0 0 1-1.94-.54v.05a4.28 4.28 0 0 0 3.43 4.2 4.3 4.3 0 0 1-1.93.07 4.28 4.28 0 0 0 4 2.97A8.59 8.59 0 0 1 2 19.54a12.12 12.12 0 0 0 6.56 1.92c7.88 0 12.2-6.53 12.2-12.2 0-.19 0-.37-.01-.56A8.72 8.72 0 0 0 22.46 6z" />
+            </svg>
+          </span>
+          <span class="handle-text">@HTMLUIZA</span>
+          <span class="bird-circle" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+              <path d="M22.46 6c-.77.35-1.6.58-2.46.69a4.3 4.3 0 0 0 1.88-2.38 8.59 8.59 0 0 1-2.72 1.04 4.28 4.28 0 0 0-7.29 3.9A12.14 12.14 0 0 1 3.15 4.9a4.28 4.28 0 0 0 1.32 5.71 4.24 4.24 0 0 1-1.94-.54v.05a4.28 4.28 0 0 0 3.43 4.2 4.3 4.3 0 0 1-1.93.07 4.28 4.28 0 0 0 4 2.97A8.59 8.59 0 0 1 2 19.54a12.12 12.12 0 0 0 6.56 1.92c7.88 0 12.2-6.53 12.2-12.2 0-.19 0-.37-.01-.56A8.72 8.72 0 0 0 22.46 6z" />
+            </svg>
+          </span>
+        </a>
+        <p class="subtitle">Estágio, Trainee e Júnior em Tech (Brasil)</p>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="openThreadBtn" class="btn btn-primary" type="button">Montar Thread</button>
+        <a id="exportCsvBtn" class="btn btn-ghost" href="/api/jobs/export.csv">Exportar CSV</a>
+        <button id="toggleRunsBtn" class="btn btn-ghost" type="button">Histórico de Buscas</button>
+      </div>
+    </header>
+
+    <nav class="source-tabs" id="sourceTabs" aria-label="Fontes de vagas"></nav>
+
+    <section class="scan-panel" id="scanPanel">
+      <div class="scan-info">
+        <div class="scan-label-row">
+          <span id="activeSourceBadge" class="pill pill-accent">Fonte ativa: LinkedIn</span>
+          <span id="windowDurationBadge" class="pill pill-muted">Calculando janela...</span>
+        </div>
+        <h2 id="windowPreviewText">Carregando janela de varredura...</h2>
+        <p id="activeSourceDesc" class="muted"></p>
+        <p id="lastRunInfo" class="muted">Verificando última busca oficial...</p>
+      </div>
+
+      <div class="scan-controls">
+        <div class="control-row">
+          <label class="field">
+            <span>Modo da janela</span>
+            <select id="scanModeSelect">
+              <option value="auto">Automático (desde última busca oficial)</option>
+              <option value="cycle">Ciclo Terça ↔ Sexta completo</option>
+              <option value="custom">Personalizado (últimas N horas)</option>
+            </select>
+          </label>
+          <label class="field hidden" id="customHoursField">
+            <span>Horas</span>
+            <input id="customHoursInput" type="number" min="1" max="720" value="48" />
+          </label>
+          <label class="field">
+            <span>Volume / páginas</span>
+            <select id="pagesPerQuerySelect">
+              <option value="1">1 pág. (rápido)</option>
+              <option value="2" selected>2 págs. (padrão)</option>
+              <option value="3">3 págs. (amplo)</option>
+            </select>
+          </label>
+        </div>
+        <div class="control-row control-footer">
+          <label class="checkbox-label">
+            <input id="isOfficialCheckbox" type="checkbox" checked />
+            <span>Marcar como busca oficial (avança o ponteiro desta fonte)</span>
+          </label>
+          <button id="runScanBtn" class="btn btn-primary" type="button">
+            Buscar no LinkedIn
+          </button>
+        </div>
+      </div>
+
+      <div id="scanProgressBar" class="scan-progress hidden">
+        <span class="spinner"></span>
+        <span id="scanProgressText">Iniciando...</span>
+      </div>
+    </section>
+
+    <section id="inhireTenantsSection" class="tenants-panel hidden">
+      <div class="section-header">
+        <div>
+          <h3 id="inhireTenantsTitle">Empresas monitoradas no InHire</h3>
+          <p class="muted">Cole o slug ou link da página de carreiras (ex.: <code>contabilizei</code> ou <code>https://empresa.inhire.app/vagas</code>)</p>
+        </div>
+        <button id="toggleTenantsListBtn" class="btn btn-ghost btn-sm" type="button">Mostrar empresas</button>
+      </div>
+      <div class="tenant-add-row">
+        <input id="inhireTenantInput" type="text" placeholder="Ex.: empresa ou https://empresa.inhire.app/vagas" />
+        <button id="addInhireTenantBtn" class="btn btn-primary btn-sm" type="button">Adicionar empresa</button>
+      </div>
+      <div id="inhireTenantsList" class="tenants-chips hidden"></div>
+    </section>
+
+    <section class="stats-grid" id="statsGrid">
+      <div class="stat-card">
+        <span class="stat-label">Total coletado</span>
+        <strong id="statTotal">0</strong>
+      </div>
+      <div class="stat-card stat-new">
+        <span class="stat-label">Novas (revisar)</span>
+        <strong id="statNew">0</strong>
+      </div>
+      <div class="stat-card stat-approved">
+        <span class="stat-label">Aprovadas (fila)</span>
+        <strong id="statApproved">0</strong>
+      </div>
+      <div class="stat-card stat-posted">
+        <span class="stat-label">Postadas no X</span>
+        <strong id="statPosted">0</strong>
+      </div>
+    </section>
+
+    <section id="threadSection" class="thread-panel hidden">
+      <div class="section-header">
+        <div>
+          <h3 id="threadTitle">Thread pronta para o X</h3>
+          <p class="muted">Agrupa automaticamente 2 a 3 vagas por tweet (limite de 280 caracteres, contando URLs como 23).</p>
+        </div>
+        <div class="action-group">
+          <select id="threadStatusSelect">
+            <option value="approved">Usar vagas Aprovadas</option>
+            <option value="new">Usar vagas Novas (filtros atuais)</option>
+            <option value="all">Usar todas (filtros atuais)</option>
+          </select>
+          <button id="closeThreadBtn" class="btn btn-ghost btn-sm" type="button">Fechar</button>
+        </div>
+      </div>
+      <div id="threadTweetsList" class="thread-grid"></div>
+    </section>
+
+    <section id="runsSection" class="runs-panel hidden">
+      <div class="section-header">
+        <h3 id="runsSectionTitle">Histórico de Varreduras</h3>
+        <button id="closeRunsBtn" class="btn btn-ghost btn-sm" type="button">Fechar</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Fontes</th>
+              <th>Janela</th>
+              <th>Oficial</th>
+              <th>Status</th>
+              <th>Coletadas</th>
+              <th>Novas</th>
+              <th>Duplicadas</th>
+              <th>Filtradas</th>
+            </tr>
+          </thead>
+          <tbody id="runsTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="filters-bar">
+      <input
+        id="searchInput"
+        type="search"
+        placeholder="Buscar por cargo, empresa, cidade ou tecnologia (ex: Python, Dados, Remoto)..."
+      />
+      <select id="filterLevel">
+        <option value="all">Todos os níveis</option>
+        <option value="estagio">🎓 Estágio</option>
+        <option value="trainee">🌱 Trainee</option>
+        <option value="junior">🚀 Júnior</option>
+      </select>
+      <select id="filterMode">
+        <option value="all">Todas modalidades</option>
+        <option value="remoto">Remoto</option>
+        <option value="hibrido">Híbrido</option>
+        <option value="presencial">Presencial</option>
+        <option value="nao_informado">Não informado</option>
+      </select>
+      <select id="filterStatus">
+        <option value="all">Todos status</option>
+        <option value="new" selected>Novas</option>
+        <option value="approved">Aprovadas</option>
+        <option value="posted">Postadas</option>
+        <option value="ignored">Ignoradas</option>
+      </select>
+      <select id="filterRun">
+        <option value="">Todas as varreduras</option>
+      </select>
+    </section>
+
+    <main>
+      <div class="results-header">
+        <span id="resultsCount" class="muted">0 vagas</span>
+      </div>
+      <div id="jobsList" class="jobs-grid"></div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
