@@ -1,55 +1,43 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from vagas.config import TZ
+from vagas.config import DEFAULT_INITIAL_LOOKBACK_HOURS, TZ
 from vagas.models import PublishedPrecision
 from vagas.schedule_window import (
     compute_scan_window,
-    get_previous_posting_slot,
     is_published_within_window,
 )
 
 
-def test_cycle_on_tuesday_goes_back_to_friday():
-    # Terça-feira 2026-12-08 10:30 BRT -> Sexta 2026-12-04 09:00 BRT
-    tuesday = datetime(2026, 12, 8, 10, 30, tzinfo=TZ)
-    slot, label = get_previous_posting_slot(tuesday)
-    assert slot == datetime(2026, 12, 4, 9, 0, tzinfo=TZ)
-    assert label == "Sexta -> Terça"
+def test_first_auto_window_uses_default_lookback_hours():
+    now = datetime(2026, 12, 8, 10, 30, tzinfo=TZ)
+    win = compute_scan_window(now=now, last_run_end=None, mode="auto")
+    assert win.mode == "auto"
+    assert win.end == now
+    assert win.start == now - timedelta(hours=DEFAULT_INITIAL_LOOKBACK_HOURS)
+    assert f"últimas {DEFAULT_INITIAL_LOOKBACK_HOURS}h" in win.label
 
 
-def test_cycle_on_friday_goes_back_to_tuesday():
-    # Sexta-feira 2026-12-11 11:00 BRT -> Terça 2026-12-08 09:00 BRT
-    friday = datetime(2026, 12, 11, 11, 0, tzinfo=TZ)
-    slot, label = get_previous_posting_slot(friday)
-    assert slot == datetime(2026, 12, 8, 9, 0, tzinfo=TZ)
-    assert label == "Terça -> Sexta"
+def test_custom_window_uses_requested_hours():
+    now = datetime(2026, 12, 8, 10, 30, tzinfo=TZ)
+    win = compute_scan_window(now=now, mode="custom", custom_hours=24)
+    assert win.mode == "custom"
+    assert win.start == now - timedelta(hours=24)
+    assert win.end == now
+    assert win.label.startswith("Personalizada:")
 
 
-def test_cycle_on_monday_goes_back_to_friday():
-    # Segunda-feira 2026-12-07 10:00 BRT -> Sexta 2026-12-04 09:00 BRT
-    monday = datetime(2026, 12, 7, 10, 0, tzinfo=TZ)
-    slot, label = get_previous_posting_slot(monday)
-    assert slot == datetime(2026, 12, 4, 9, 0, tzinfo=TZ)
-    assert "Sexta -> Terça" in label
+def test_auto_window_chains_exact_timestamps_across_runs():
+    first_run = datetime(2026, 12, 4, 14, 20, tzinfo=TZ)
+    second_run = datetime(2026, 12, 8, 9, 45, tzinfo=TZ)
 
+    win = compute_scan_window(now=second_run, last_run_end=first_run, mode="auto")
+    assert win.start == first_run
+    assert win.end == second_run
 
-def test_auto_window_chains_exact_timestamps_between_friday_and_tuesday():
-    # Busca anterior ocorreu na Sexta às 14:20
-    last_friday_run = datetime(2026, 12, 4, 14, 20, tzinfo=TZ)
-    # Busca atual na Terça às 09:45
-    tuesday_now = datetime(2026, 12, 8, 9, 45, tzinfo=TZ)
-
-    win = compute_scan_window(now=tuesday_now, last_run_end=last_friday_run, mode="auto")
-    assert win.start == last_friday_run
-    assert win.end == tuesday_now
-    assert "Sexta -> Terça" in win.label
-
-    # Próxima busca na Sexta às 15:10 deve começar exatamente em Terça 09:45
-    friday_now = datetime(2026, 12, 11, 15, 10, tzinfo=TZ)
-    win2 = compute_scan_window(now=friday_now, last_run_end=tuesday_now, mode="auto")
-    assert win2.start == tuesday_now
-    assert win2.end == friday_now
-    assert "Terça -> Sexta" in win2.label
+    third_run = datetime(2026, 12, 11, 15, 10, tzinfo=TZ)
+    win2 = compute_scan_window(now=third_run, last_run_end=second_run, mode="auto")
+    assert win2.start == second_run
+    assert win2.end == third_run
 
 
 def test_is_published_within_window():

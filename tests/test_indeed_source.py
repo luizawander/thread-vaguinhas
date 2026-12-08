@@ -1,9 +1,9 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from api_helper import call_route
 
-from vagas.config import AppConfig, IndeedSearchQuery, TZ
+from vagas.config import AppConfig, DEFAULT_INITIAL_LOOKBACK_HOURS, IndeedSearchQuery, TZ
 from vagas.models import PublishedPrecision, WorkMode
 from vagas.scanner import JobScanner
 from vagas.schedule_window import compute_scan_window
@@ -80,11 +80,12 @@ def test_indeed_source_and_independent_windows(tmp_path: Path):
     assert run.total_new == 1
     assert run.total_filtered_out == 1
 
-    # Janela do LinkedIn continua independente (sem busca oficial anterior)
-    win_linkedin = scanner.preview_window(mode="auto", source="linkedin", now=datetime(2026, 12, 7, 16, 0, tzinfo=TZ))
-    win_indeed = scanner.preview_window(mode="auto", source="indeed", now=datetime(2026, 12, 7, 16, 0, tzinfo=TZ))
+    # Janela do LinkedIn continua independente (sem busca oficial anterior -> últimas 72h)
+    check_time = datetime(2026, 12, 7, 16, 0, tzinfo=TZ)
+    win_linkedin = scanner.preview_window(mode="auto", source="linkedin", now=check_time)
+    win_indeed = scanner.preview_window(mode="auto", source="indeed", now=check_time)
     assert win_indeed.start == monday
-    assert win_linkedin.start == datetime(2026, 12, 4, 9, 0, tzinfo=TZ)
+    assert win_linkedin.start == check_time - timedelta(hours=DEFAULT_INITIAL_LOOKBACK_HOURS)
 
     jobs = storage.list_jobs(source="indeed")
     assert len(jobs) == 1

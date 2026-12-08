@@ -11,6 +11,8 @@ from ...storage import JobStorage
 from ...tweet_formatter import format_tweet, pack_thread_tweets, twitter_char_length
 from ..dependencies import ValidatedSourceFilter, get_config, get_storage
 from ..schemas import (
+    ClearApprovedResponse,
+    ClearJobsResponse,
     JobListResponse,
     JobPatchRequest,
     JobSchema,
@@ -71,6 +73,24 @@ def export_jobs_csv(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.delete("/jobs", response_model=ClearJobsResponse)
+def clear_jobs(
+    storage: Annotated[JobStorage, Depends(get_storage)],
+    source: ValidatedSourceFilter,
+) -> ClearJobsResponse:
+    deleted = storage.clear_jobs(source=source)
+    return ClearJobsResponse(deleted_count=deleted, source=source)
+
+
+@router.post("/jobs/clear-approved", response_model=ClearApprovedResponse)
+def clear_approved_jobs(
+    storage: Annotated[JobStorage, Depends(get_storage)],
+    source: ValidatedSourceFilter,
+) -> ClearApprovedResponse:
+    cleared = storage.clear_approved_jobs(source=source)
+    return ClearApprovedResponse(cleared_count=cleared, source=source)
 
 
 @router.patch("/jobs/{job_id}", response_model=JobSingleResponse)

@@ -24,7 +24,7 @@ def main() -> None:
     )
 
     parser = argparse.ArgumentParser(
-        description="Thread de Vaguinhas (@HTMLUIZA) - Estágio, Trainee e Júnior (Ciclo Terça ↔ Sexta)"
+        description="Thread de Vaguinhas (@HTMLUIZA) - Estágio, Trainee e Júnior em Tech"
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -43,15 +43,15 @@ def main() -> None:
     )
     scan_cmd.add_argument(
         "--mode",
-        choices=("auto", "cycle", "custom"),
+        choices=("auto", "custom"),
         default="auto",
-        help="auto = desde última busca oficial; cycle = ciclo Terça/Sexta; custom = últimas N horas",
+        help="auto = desde última busca oficial (ou últimas 72h na 1ª busca); custom = últimas N horas",
     )
     scan_cmd.add_argument("--hours", type=float, default=None, help="Horas (usado com --mode custom)")
     scan_cmd.add_argument(
         "--test-run",
         action="store_true",
-        help="Não marca como busca oficial (não avança o ponteiro da janela Terça/Sexta)",
+        help="Não marca como busca oficial (não avança o ponteiro da janela de busca)",
     )
     scan_cmd.add_argument("--pages", type=int, default=2, help="Páginas por query (1-5)")
     scan_cmd.add_argument(
@@ -63,7 +63,7 @@ def main() -> None:
     # Comando window (preview)
     win_cmd = sub.add_parser("window", help="Mostra qual janela será usada na próxima varredura")
     win_cmd.add_argument("--source", choices=source_choices, default=default_window_source)
-    win_cmd.add_argument("--mode", choices=("auto", "cycle", "custom"), default="auto")
+    win_cmd.add_argument("--mode", choices=("auto", "custom"), default="auto")
     win_cmd.add_argument("--hours", type=float, default=None)
 
     args = parser.parse_args()

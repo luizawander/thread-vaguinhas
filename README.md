@@ -1,15 +1,14 @@
-# Radar de Vagas Tech (X/Twitter)
+# Thread de Vaguinhas (@HTMLUIZA)
 
-Projeto em Python para capturar, filtrar e curar vagas de **Estágio, Trainee e Júnior na área de Tecnologia (Brasil)** com foco em divulgação no **X/Twitter** no ciclo **Terça ↔ Sexta**.
+Projeto em Python para capturar, filtrar e curar vagas de **Estágio, Trainee e Júnior na área de Tecnologia (Brasil)** com foco em divulgação em threads no **X/Twitter**.
 
-## Como funciona a janela Terça ↔ Sexta
+## Como funciona a janela de busca
 
 - Cada varredura oficial grava o horário exato de encerramento (`window_end`) no SQLite (`data/vagas.db`) em horário de Brasília (`America/Sao_Paulo`).
 - **Modo `Automático` (padrão):**
-  - Na **primeira execução**, volta automaticamente para o último marco do ciclo Terça/Sexta às `09:00` (ex: na terça, busca desde a sexta anterior; na sexta, busca desde a terça anterior).
-  - Nas **execuções seguintes**, busca exatamente do horário final da última varredura oficial até o horário da busca atual:
-    - Busca de **Terça**: `horário da busca de Sexta -> horário atual de Terça`
-    - Busca de **Sexta**: `horário da busca de Terça -> horário atual de Sexta`
+  - Na **primeira execução** de uma fonte, busca automaticamente nas últimas **72 horas**.
+  - Nas **execuções seguintes**, busca exatamente do horário final da última varredura oficial até o horário da busca atual.
+- **Modo `Personalizado`:** permite escolher manualmente as últimas `N` horas.
 - **Deduplicação:** cada vaga é indexada por `(source, external_id)`. Mesmo com margem de segurança de 30 minutos no parâmetro `f_TPR` do LinkedIn, nenhuma vaga já coletada volta a aparecer como nova.
 - **Modo de teste:** você pode desmarcar `"Marcar como busca oficial"` (ou usar `--test-run` no CLI) para fazer testes sem mover o ponteiro da janela oficial.
 

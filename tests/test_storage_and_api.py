@@ -21,13 +21,13 @@ class FakeSource(BaseJobSource):
         return list(self.items)
 
 
-def test_scanner_deduplicates_across_tuesday_and_friday_runs(tmp_path: Path):
+def test_scanner_deduplicates_across_consecutive_runs(tmp_path: Path):
     db_path = tmp_path / "test.db"
     storage = JobStorage(db_path)
     cfg = AppConfig(db_path=db_path)
 
-    tuesday_now = datetime(2026, 12, 8, 10, 0, tzinfo=TZ)
-    friday_now = datetime(2026, 12, 11, 10, 30, tzinfo=TZ)
+    first_run_now = datetime(2026, 12, 8, 10, 0, tzinfo=TZ)
+    second_run_now = datetime(2026, 12, 11, 10, 30, tzinfo=TZ)
 
     job1 = RawJob(
         source="linkedin",
@@ -51,11 +51,11 @@ def test_scanner_deduplicates_across_tuesday_and_friday_runs(tmp_path: Path):
     )
 
     scanner1 = JobScanner(storage=storage, config=cfg, sources=[FakeSource([job1, job_senior])])
-    run1 = scanner1.run_scan(mode="auto", now=tuesday_now)
+    run1 = scanner1.run_scan(mode="auto", now=first_run_now)
     assert run1.total_new == 1
     assert run1.total_filtered_out == 1
 
-    # Na sexta, job1 reaparece no retorno do LinkedIn e entra job2 novo
+    # Na execução seguinte, job1 reaparece no retorno do LinkedIn e entra job2 novo
     job2 = RawJob(
         source="linkedin",
         external_id="1003",
@@ -67,10 +67,10 @@ def test_scanner_deduplicates_across_tuesday_and_friday_runs(tmp_path: Path):
         published_precision=PublishedPrecision.EXACT,
     )
     scanner2 = JobScanner(storage=storage, config=cfg, sources=[FakeSource([job1, job2])])
-    run2 = scanner2.run_scan(mode="auto", now=friday_now)
+    run2 = scanner2.run_scan(mode="auto", now=second_run_now)
 
-    assert run2.window_start == tuesday_now
-    assert run2.window_end == friday_now
+    assert run2.window_start == first_run_now
+    assert run2.window_end == second_run_now
     assert run2.total_new == 1
     assert run2.total_duplicates == 1
 
@@ -92,3 +92,18 @@ def test_scanner_deduplicates_across_tuesday_and_friday_runs(tmp_path: Path):
 
     preview = call_route(app, "GET", "/api/window/preview", mode="auto", custom_hours=None, source="linkedin")
     assert preview["last_official_run"]["id"] == run2.id
+
+    # Thread com aprovadas tem 1 vaga; após limpar aprovações, fica vazia
+    thread_before = call_route(app, "GET", "/api/thread/preview", status="approved", source="linkedin")
+    assert thread_before["total_jobs"] == 1
+
+    cleared = call_route(app, "POST", "/api/jobs/clear-approved", source="linkedin")
+    assert cleared == {"cleared_count": 1, "source": "linkedin"}
+
+    thread_after = call_route(app, "GET", "/api/thread/preview", status="approved", source="linkedin")
+    assert thread_after["total_jobs"] == 0
+
+    # Limpar todas as vagas coletadas da fonte via DELETE /api/jobs
+    deleted = call_route(app, "DELETE", "/api/jobs", source="linkedin")
+    assert deleted == {"deleted_count": 2, "source": "linkedin"}
+    assert call_route(app, "GET", "/api/jobs", source="linkedin")["count"] == 0

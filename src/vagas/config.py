@@ -11,10 +11,8 @@ DEFAULT_DB_PATH = DATA_DIR / "vagas.db"
 TIMEZONE_NAME = "America/Sao_Paulo"
 TZ = ZoneInfo(TIMEZONE_NAME)
 
-# Dias oficiais de postagem: Terça (1) e Sexta (4)
-POSTING_WEEKDAYS: tuple[int, ...] = (1, 4)
-DEFAULT_CYCLE_HOUR = 9
-DEFAULT_CYCLE_MINUTE = 0
+# Janela padrão usada na primeira busca oficial de uma fonte (em horas)
+DEFAULT_INITIAL_LOOKBACK_HOURS = 72
 
 
 @dataclass(frozen=True)

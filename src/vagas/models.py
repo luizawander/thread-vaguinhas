@@ -36,7 +36,7 @@ class PublishedPrecision(StrEnum):
 class ScanWindow:
     start: datetime
     end: datetime
-    mode: str  # "auto" | "cycle" | "custom"
+    mode: str  # "auto" | "custom"
     label: str
 
     @property

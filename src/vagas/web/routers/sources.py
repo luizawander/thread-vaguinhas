@@ -71,7 +71,7 @@ def window_preview(
     storage: Annotated[JobStorage, Depends(get_storage)],
     scanner: Annotated[JobScanner, Depends(get_scanner)],
     source: ValidatedSourceFilter,
-    mode: Literal["auto", "cycle", "custom"] = "auto",
+    mode: Literal["auto", "custom"] = "auto",
     custom_hours: float | None = Query(default=None, gt=0, le=720),
 ) -> WindowPreviewResponse:
     src_filter = None if source == "all" else source

@@ -346,6 +346,34 @@ class JobStorage:
             conn.execute(f"UPDATE jobs SET {', '.join(updates)} WHERE id = ?", params)
         return self.get_job(job_id)
 
+    def clear_approved_jobs(
+        self,
+        *,
+        source: str | None = None,
+        target_status: JobStatus = JobStatus.POSTED,
+    ) -> int:
+        clauses = ["status = ?"]
+        params: list[object] = [target_status.value, ensure_tz(datetime.now(TZ)).isoformat(), JobStatus.APPROVED.value]
+        if source and source != "all":
+            clauses.append("source = ?")
+            params.append(source)
+
+        where = " AND ".join(clauses)
+        with self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE jobs SET status = ?, updated_at = ? WHERE {where}",
+                params,
+            )
+            return int(cur.rowcount)
+
+    def clear_jobs(self, *, source: str | None = None) -> int:
+        with self._connect() as conn:
+            if source and source != "all":
+                cur = conn.execute("DELETE FROM jobs WHERE source = ?", (source,))
+            else:
+                cur = conn.execute("DELETE FROM jobs")
+            return int(cur.rowcount)
+
     def get_stats(self, source: str | None = None) -> dict[str, object]:
         where = ""
         params: list[object] = []

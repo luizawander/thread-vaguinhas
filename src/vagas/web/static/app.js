@@ -5,6 +5,7 @@ const state = {
   jobs: [],
   runs: [],
   pollingTimer: null,
+  threadMode: false,
 };
 
 const LEVEL_LABELS = {
@@ -194,6 +195,48 @@ async function loadSources() {
   updateActiveSourceHeader();
 }
 
+function getSourceIconMarkup(sourceId, fallbackBadge) {
+  if (sourceId === "linkedin") {
+    return `
+      <span class="tab-icon-svg" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M6.94 8.5H3.56V19.5H6.94V8.5ZM5.25 3.5C4.14 3.5 3.25 4.39 3.25 5.5C3.25 6.6 4.14 7.5 5.25 7.5C6.35 7.5 7.25 6.6 7.25 5.5C7.25 4.39 6.35 3.5 5.25 3.5ZM20.45 12.92C20.45 9.88 18.83 8.22 16.28 8.22C14.57 8.22 13.66 9.16 13.2 9.88V8.5H9.83C9.88 9.4 9.83 19.5 9.83 19.5H13.2V13.36C13.2 13.02 13.23 12.69 13.33 12.45C13.6 11.79 14.21 11.1 15.25 11.1C16.59 11.1 17.19 12.12 17.19 13.61V19.5H20.56V12.92H20.45Z"/>
+        </svg>
+      </span>`;
+  }
+  if (sourceId === "indeed") {
+    return `
+      <span class="tab-icon-svg" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="12.6" cy="5.4" r="2.3" />
+          <path d="M11 10.1H14.2V20.2C14.2 20.65 13.84 21 13.4 21H11.8C11.36 21 11 20.65 11 20.2V10.1Z" />
+          <path d="M7.6 10.6C8.1 7.1 11.1 4.4 14.7 4.4C15.9 4.4 16.9 4.7 17.7 5.2C16.7 5.4 15.7 5.9 14.9 6.5C12.2 6.2 9.8 7.9 8.7 10.9C8.5 11.4 7.5 11.2 7.6 10.6Z" opacity="0.82" />
+        </svg>
+      </span>`;
+  }
+  if (sourceId === "inhire") {
+    return `
+      <span class="tab-icon-svg" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <rect x="4" y="6" width="3.2" height="12" rx="1.2" />
+          <path d="M10.2 6H13.4V10.6H16.8V6H20V18H16.8V13.4H13.4V18H10.2V6Z" />
+        </svg>
+      </span>`;
+  }
+  if (sourceId === "all") {
+    return `
+      <span class="tab-icon-svg" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3.5" y="3.5" width="7" height="7" rx="1.8" />
+          <rect x="13.5" y="3.5" width="7" height="7" rx="1.8" />
+          <rect x="3.5" y="13.5" width="7" height="7" rx="1.8" />
+          <rect x="13.5" y="13.5" width="7" height="7" rx="1.8" />
+        </svg>
+      </span>`;
+  }
+  return `<span class="tab-icon-fallback" aria-hidden="true">${escapeHtml(fallbackBadge || "SRC")}</span>`;
+}
+
 function renderSourceTabs() {
   const nav = document.getElementById("sourceTabs");
   const tabs = [
@@ -202,33 +245,29 @@ function renderSourceTabs() {
       name: src.name,
       badge: src.badge,
       color: src.color,
-      count: src.counts?.total ?? 0,
-      newCount: src.counts?.new ?? 0,
     })),
     {
       id: "all",
       name: "Todas as fontes",
-      badge: "★",
+      badge: "ALL",
       color: "#694671",
-      count: state.sourceTotals.total ?? 0,
-      newCount: state.sourceTotals.new ?? 0,
     },
   ];
 
   nav.innerHTML = tabs
     .map((t) => {
       const activeClass = t.id === state.activeSource ? "active" : "";
-      const countLabel = t.newCount > 0 ? `${t.newCount} novas` : `${t.count}`;
       return `
         <button
           type="button"
           class="source-tab ${activeClass}"
           data-source="${escapeHtml(t.id)}"
           style="--tab-color: ${escapeHtml(t.color)}"
+          title="${escapeHtml(t.name)}"
+          aria-label="${escapeHtml(t.name)}"
+          aria-pressed="${t.id === state.activeSource ? "true" : "false"}"
         >
-          <span class="tab-icon">${escapeHtml(t.badge)}</span>
-          <span>${escapeHtml(t.name)}</span>
-          <span class="tab-count">${escapeHtml(countLabel)}</span>
+          ${getSourceIconMarkup(t.id, t.badge)}
         </button>`;
     })
     .join("");
@@ -239,7 +278,16 @@ function updateActiveSourceHeader() {
   const badgeEl = document.getElementById("activeSourceBadge");
   badgeEl.textContent =
     src.id === "all" ? "Modo consolidado: Todas as fontes" : `Fonte ativa: ${src.name}`;
-  badgeEl.style.borderColor = src.color;
+
+  const totalCount =
+    src.id === "all"
+      ? (state.sourceTotals.total ?? 0)
+      : (src.counts?.total ?? 0);
+  const countBadgeEl = document.getElementById("sourceJobsCountBadge");
+  if (countBadgeEl) {
+    countBadgeEl.textContent =
+      `${totalCount} ${totalCount === 1 ? "vaga achada" : "vagas achadas"}`;
+  }
 
   document.getElementById("activeSourceDesc").textContent = src.description || "";
   document.getElementById("runsSectionTitle").textContent =
@@ -254,7 +302,7 @@ function updateActiveSourceHeader() {
   }
 
   const inhireSection = document.getElementById("inhireTenantsSection");
-  const isInhire = src.id === "inhire";
+  const isInhire = src.id === "inhire" && !state.threadMode;
   inhireSection.classList.toggle("hidden", !isInhire);
   if (isInhire) {
     loadInhireTenants();
@@ -336,7 +384,6 @@ async function loadWindowPreview() {
   const data = await fetchJSON(`/api/window/preview?${params.toString()}`);
   const win = data.window;
   document.getElementById("windowPreviewText").textContent = win.label;
-  document.getElementById("windowDurationBadge").textContent = `Janela: ${win.duration_hours}h`;
 
   const last = data.last_official_run;
   const lastInfo = document.getElementById("lastRunInfo");
@@ -347,7 +394,7 @@ async function loadWindowPreview() {
       `· ${last.total_new} novas vagas`;
   } else {
     lastInfo.textContent =
-      `Nenhuma busca oficial registrada ainda para ${src.name} — usando o marco anterior do ciclo Terça ↔ Sexta.`;
+      `Nenhuma busca oficial registrada ainda para ${src.name} — usando as últimas 72h como janela inicial.`;
   }
 }
 
@@ -357,7 +404,6 @@ async function loadStats() {
   document.getElementById("statTotal").textContent = stats.total || 0;
   document.getElementById("statNew").textContent = stats.by_status.new || 0;
   document.getElementById("statApproved").textContent = stats.by_status.approved || 0;
-  document.getElementById("statPosted").textContent = stats.by_status.posted || 0;
   updateScanUI(data.scan);
 }
 
@@ -494,7 +540,6 @@ function renderJobs() {
             </div>
             <div class="action-group">
               <button class="btn btn-purple btn-sm" data-action="status" data-status="approved" data-id="${job.id}">Aprovar</button>
-              <button class="btn btn-success btn-sm" data-action="status" data-status="posted" data-id="${job.id}">Postada</button>
               <button class="btn btn-danger btn-sm" data-action="status" data-status="ignored" data-id="${job.id}">Ignorar</button>
             </div>
           </div>
@@ -622,7 +667,11 @@ async function handleCardClick(e) {
         body: JSON.stringify({ status: newStatus, tweet_text: textarea.value }),
       });
       showToast(`Vaga marcada como "${STATUS_LABELS[newStatus]}"!`);
-      await Promise.all([loadSources(), loadStats(), loadJobs()]);
+      const refreshes = [loadSources(), loadStats(), loadJobs()];
+      if (state.threadMode) {
+        refreshes.push(loadThreadPreview());
+      }
+      await Promise.all(refreshes);
     }
   } catch (err) {
     showToast(err.message);
@@ -642,7 +691,105 @@ function updateTextareaCounter(jobId, text) {
   }
 }
 
+function setThreadMode(isOpen) {
+  state.threadMode = isOpen;
+  document.getElementById("threadSection").classList.toggle("hidden", !isOpen);
+  document.getElementById("sourceTabs").classList.toggle("hidden", isOpen);
+  document.getElementById("actionsMenu").classList.toggle("hidden", isOpen);
+  document.getElementById("exitThreadBtn").classList.toggle("hidden", !isOpen);
+  document.getElementById("scanPanel").classList.toggle("hidden", isOpen);
+  if (isOpen) {
+    document.getElementById("inhireTenantsSection").classList.add("hidden");
+    document.getElementById("runsSection").classList.add("hidden");
+  } else {
+    updateActiveSourceHeader();
+  }
+}
+
+async function clearJobs() {
+  const src = getActiveSourceObj();
+  const label = src.id === "all" ? "todas as fontes" : src.name;
+  if (!window.confirm(`Limpar todas as vagas coletadas de ${label}?`)) {
+    return;
+  }
+
+  const btn = document.getElementById("clearJobsBtn");
+  btn.disabled = true;
+  try {
+    const res = await fetchJSON(
+      `/api/jobs?source=${encodeURIComponent(state.activeSource)}`,
+      { method: "DELETE" }
+    );
+    await Promise.all([loadSources(), loadStats(), loadJobs()]);
+    if (res.deleted_count > 0) {
+      showToast(
+        `${res.deleted_count} ${res.deleted_count === 1 ? "vaga limpa" : "vagas limpas"}!`
+      );
+    } else {
+      showToast("Nenhuma vaga para limpar.");
+    }
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function clearApprovedJobs() {
+  const btn = document.getElementById("clearApprovedBtn");
+  btn.disabled = true;
+  try {
+    const res = await fetchJSON(
+      `/api/jobs/clear-approved?source=${encodeURIComponent(state.activeSource)}`,
+      { method: "POST" }
+    );
+    await Promise.all([loadSources(), loadStats(), loadJobs(), loadThreadPreview()]);
+    if (res.cleared_count > 0) {
+      showToast(
+        `${res.cleared_count} ${res.cleared_count === 1 ? "aprovação limpa" : "aprovações limpas"}!`
+      );
+    } else {
+      showToast("Nenhuma vaga aprovada para limpar.");
+    }
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function setActionsMenuOpen(isOpen) {
+  const btn = document.getElementById("actionsMenuBtn");
+  const dropdown = document.getElementById("actionsDropdown");
+  if (!btn || !dropdown) return;
+  dropdown.classList.toggle("hidden", !isOpen);
+  btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+}
+
 function bindEvents() {
+  const menuBtn = document.getElementById("actionsMenuBtn");
+  const menuContainer = document.getElementById("actionsMenu");
+  if (menuBtn && menuContainer) {
+    menuBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const isOpen = menuBtn.getAttribute("aria-expanded") === "true";
+      setActionsMenuOpen(!isOpen);
+    });
+    document.addEventListener("click", (e) => {
+      if (!menuContainer.contains(e.target)) {
+        setActionsMenuOpen(false);
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        setActionsMenuOpen(false);
+      }
+    });
+    document.getElementById("exportCsvBtn").addEventListener("click", () => {
+      setActionsMenuOpen(false);
+    });
+  }
+
   document.getElementById("sourceTabs").addEventListener("click", (e) => {
     const tab = e.target.closest("button[data-source]");
     if (tab) {
@@ -657,9 +804,11 @@ function bindEvents() {
     loadWindowPreview();
   });
   document.getElementById("customHoursInput").addEventListener("change", loadWindowPreview);
+  document.getElementById("clearJobsBtn").addEventListener("click", clearJobs);
   document.getElementById("runScanBtn").addEventListener("click", triggerScan);
 
   document.getElementById("toggleRunsBtn").addEventListener("click", () => {
+    setActionsMenuOpen(false);
     document.getElementById("runsSection").classList.toggle("hidden");
   });
   document.getElementById("closeRunsBtn").addEventListener("click", () => {
@@ -667,16 +816,14 @@ function bindEvents() {
   });
 
   document.getElementById("openThreadBtn").addEventListener("click", async () => {
-    const sec = document.getElementById("threadSection");
-    const willShow = sec.classList.contains("hidden");
-    sec.classList.toggle("hidden");
-    if (willShow) {
-      await loadThreadPreview();
-    }
+    setActionsMenuOpen(false);
+    setThreadMode(true);
+    await loadThreadPreview();
   });
-  document.getElementById("closeThreadBtn").addEventListener("click", () => {
-    document.getElementById("threadSection").classList.add("hidden");
+  document.getElementById("exitThreadBtn").addEventListener("click", () => {
+    setThreadMode(false);
   });
+  document.getElementById("clearApprovedBtn").addEventListener("click", clearApprovedJobs);
   document.getElementById("threadStatusSelect").addEventListener("change", loadThreadPreview);
   document.getElementById("threadTweetsList").addEventListener("click", async (e) => {
     const btn = e.target.closest("button[data-copy-thread]");

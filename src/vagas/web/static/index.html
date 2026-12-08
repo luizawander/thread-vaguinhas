@@ -41,21 +41,60 @@
         </a>
         <p class="subtitle">Estágio, Trainee e Júnior em Tech (Brasil)</p>
       </div>
-
-      <div class="topbar-actions">
-        <button id="openThreadBtn" class="btn btn-primary" type="button">Montar Thread</button>
-        <a id="exportCsvBtn" class="btn btn-ghost" href="/api/jobs/export.csv">Exportar CSV</a>
-        <button id="toggleRunsBtn" class="btn btn-ghost" type="button">Histórico de Buscas</button>
-      </div>
     </header>
 
-    <nav class="source-tabs" id="sourceTabs" aria-label="Fontes de vagas"></nav>
+    <div class="sources-toolbar" id="sourcesToolbar">
+      <button
+        id="exitThreadBtn"
+        class="back-trigger hidden"
+        type="button"
+        aria-label="Voltar para visualização das vagas"
+        title="Voltar para as vagas"
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="19" y1="12" x2="5" y2="12" />
+          <polyline points="12 19 5 12 12 5" />
+        </svg>
+      </button>
+
+      <nav class="source-tabs" id="sourceTabs" aria-label="Fontes de vagas"></nav>
+
+      <div class="actions-menu" id="actionsMenu">
+        <button
+          id="actionsMenuBtn"
+          class="menu-trigger"
+          type="button"
+          aria-label="Abrir opções"
+          aria-haspopup="menu"
+          aria-expanded="false"
+          title="Opções (Montar Thread, Exportar, Histórico)"
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="17" x2="20" y2="17" />
+          </svg>
+        </button>
+
+        <div id="actionsDropdown" class="menu-dropdown hidden" role="menu">
+          <button id="openThreadBtn" class="menu-item" type="button" role="menuitem">
+            Montar Thread
+          </button>
+          <a id="exportCsvBtn" class="menu-item" href="/api/jobs/export.csv" role="menuitem">
+            Exportar CSV
+          </a>
+          <button id="toggleRunsBtn" class="menu-item" type="button" role="menuitem">
+            Histórico de Buscas
+          </button>
+        </div>
+      </div>
+    </div>
 
     <section class="scan-panel" id="scanPanel">
       <div class="scan-info">
         <div class="scan-label-row">
-          <span id="activeSourceBadge" class="pill pill-accent">Fonte ativa: LinkedIn</span>
-          <span id="windowDurationBadge" class="pill pill-muted">Calculando janela...</span>
+          <span id="activeSourceBadge" class="pill pill-muted">Fonte ativa: LinkedIn</span>
+          <span id="sourceJobsCountBadge" class="pill pill-muted">0 vagas achadas</span>
         </div>
         <h2 id="windowPreviewText">Carregando janela de varredura...</h2>
         <p id="activeSourceDesc" class="muted"></p>
@@ -68,7 +107,6 @@
             <span>Modo da janela</span>
             <select id="scanModeSelect">
               <option value="auto">Automático (desde última busca oficial)</option>
-              <option value="cycle">Ciclo Terça ↔ Sexta completo</option>
               <option value="custom">Personalizado (últimas N horas)</option>
             </select>
           </label>
@@ -130,10 +168,6 @@
         <span class="stat-label">Aprovadas (fila)</span>
         <strong id="statApproved">0</strong>
       </div>
-      <div class="stat-card stat-posted">
-        <span class="stat-label">Postadas no X</span>
-        <strong id="statPosted">0</strong>
-      </div>
     </section>
 
     <section id="threadSection" class="thread-panel hidden">
@@ -148,7 +182,7 @@
             <option value="new">Usar vagas Novas (filtros atuais)</option>
             <option value="all">Usar todas (filtros atuais)</option>
           </select>
-          <button id="closeThreadBtn" class="btn btn-ghost btn-sm" type="button">Fechar</button>
+          <button id="clearApprovedBtn" class="btn btn-danger btn-sm" type="button">Limpar aprovações</button>
         </div>
       </div>
       <div id="threadTweetsList" class="thread-grid"></div>
@@ -202,12 +236,14 @@
         <option value="all">Todos status</option>
         <option value="new" selected>Novas</option>
         <option value="approved">Aprovadas</option>
-        <option value="posted">Postadas</option>
         <option value="ignored">Ignoradas</option>
       </select>
       <select id="filterRun">
         <option value="">Todas as varreduras</option>
       </select>
+      <button id="clearJobsBtn" class="btn btn-danger filter-clear-btn" type="button">
+        Limpar vagas
+      </button>
     </section>
 
     <main>

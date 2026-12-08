@@ -12,7 +12,7 @@ from ..tweet_formatter import twitter_char_length
 
 
 class ScanRequest(BaseModel):
-    mode: Literal["auto", "cycle", "custom"] = "auto"
+    mode: Literal["auto", "custom"] = "auto"
     custom_hours: float | None = Field(default=None, gt=0, le=720)
     is_official: bool = True
     sources: list[str] | None = None
@@ -246,6 +246,16 @@ class JobListResponse(BaseModel):
 
 class JobSingleResponse(BaseModel):
     job: JobSchema
+
+
+class ClearApprovedResponse(BaseModel):
+    cleared_count: int
+    source: str
+
+
+class ClearJobsResponse(BaseModel):
+    deleted_count: int
+    source: str
 
 
 class ThreadTweetSchema(BaseModel):

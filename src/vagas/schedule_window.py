@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from .config import DEFAULT_CYCLE_HOUR, DEFAULT_CYCLE_MINUTE, POSTING_WEEKDAYS, TZ
+from .config import DEFAULT_INITIAL_LOOKBACK_HOURS, TZ
 from .models import PublishedPrecision, ScanWindow
 
 WEEKDAY_NAMES_PT = {
@@ -23,48 +23,6 @@ def ensure_tz(dt: datetime, tz: ZoneInfo = TZ) -> datetime:
     return dt.astimezone(tz)
 
 
-def get_previous_posting_slot(
-    now: datetime,
-    tz: ZoneInfo = TZ,
-    default_hour: int = DEFAULT_CYCLE_HOUR,
-    default_minute: int = DEFAULT_CYCLE_MINUTE,
-) -> tuple[datetime, str]:
-    """Retorna o marco anterior no ciclo Terça (1) <-> Sexta (4) e um rótulo legível.
-
-    Regras:
-    - Em uma Terça: volta para a Sexta anterior (~4 dias) -> "Sexta -> Terça"
-    - Em uma Sexta: volta para a Terça anterior (~3 dias) -> "Terça -> Sexta"
-    - Em Quarta/Quinta: volta para a Terça desta semana -> "Terça -> Sexta (parcial)"
-    - Em Sábado/Domingo/Segunda: volta para a Sexta anterior -> "Sexta -> Terça (parcial)"
-    """
-    current = ensure_tz(now, tz)
-    weekday = current.weekday()
-
-    if weekday == 1:  # Terça -> volta 4 dias para Sexta
-        days_back = 4
-        label = "Sexta -> Terça"
-    elif weekday == 4:  # Sexta -> volta 3 dias para Terça
-        days_back = 3
-        label = "Terça -> Sexta"
-    elif weekday in (2, 3):  # Quarta ou Quinta -> volta para Terça
-        days_back = weekday - 1
-        label = "Terça -> Sexta (parcial)"
-    else:  # Sábado (5), Domingo (6), Segunda (0) -> volta para Sexta (4)
-        days_back = (weekday - 4) % 7
-        label = "Sexta -> Terça (parcial)"
-
-    target_date = (current - timedelta(days=days_back)).date()
-    slot = datetime(
-        year=target_date.year,
-        month=target_date.month,
-        day=target_date.day,
-        hour=default_hour,
-        minute=default_minute,
-        tzinfo=tz,
-    )
-    return slot, label
-
-
 def format_window_label(start: datetime, end: datetime, tz: ZoneInfo = TZ) -> str:
     s = ensure_tz(start, tz)
     e = ensure_tz(end, tz)
@@ -80,13 +38,13 @@ def compute_scan_window(
     custom_hours: float | None = None,
     custom_start: datetime | None = None,
     tz: ZoneInfo = TZ,
+    initial_lookback_hours: int = DEFAULT_INITIAL_LOOKBACK_HOURS,
 ) -> ScanWindow:
     """Calcula a janela exata [start, end] para a varredura de vagas.
 
     Modos:
     - "auto": usa o horário final da última varredura oficial como início.
-      Se não houver execução anterior, usa o ciclo Terça <-> Sexta.
-    - "cycle": ignora buscas intermediárias e usa sempre o marco anterior Terça <-> Sexta.
+      Se não houver execução anterior, busca nas últimas `initial_lookback_hours` horas.
     - "custom": usa `custom_start` ou `now - timedelta(hours=custom_hours)`.
     """
     end = ensure_tz(now or datetime.now(tz), tz)
@@ -107,39 +65,24 @@ def compute_scan_window(
             label=f"Personalizada: {format_window_label(start, end, tz)}",
         )
 
-    if mode == "cycle":
-        start, cycle_name = get_previous_posting_slot(end, tz=tz)
-        return ScanWindow(
-            start=start,
-            end=end,
-            mode="cycle",
-            label=f"{cycle_name} ({format_window_label(start, end, tz)})",
-        )
-
     # Modo "auto" (padrão)
     if last_run_end is not None:
         start = ensure_tz(last_run_end, tz)
         if start < end:
-            cycle_hint = ""
-            if start.weekday() in POSTING_WEEKDAYS and end.weekday() in POSTING_WEEKDAYS:
-                if start.weekday() == 4 and end.weekday() == 1:
-                    cycle_hint = "Sexta -> Terça | "
-                elif start.weekday() == 1 and end.weekday() == 4:
-                    cycle_hint = "Terça -> Sexta | "
             return ScanWindow(
                 start=start,
                 end=end,
                 mode="auto",
-                label=f"{cycle_hint}{format_window_label(start, end, tz)}",
+                label=format_window_label(start, end, tz),
             )
 
-    # Primeira execução (ou last_run_end inválido): fallback para o ciclo Terça <-> Sexta
-    start, cycle_name = get_previous_posting_slot(end, tz=tz)
+    # Primeira execução (ou last_run_end inválido): fallback para as últimas N horas
+    start = end - timedelta(hours=initial_lookback_hours)
     return ScanWindow(
         start=start,
         end=end,
         mode="auto",
-        label=f"{cycle_name} (1ª busca: {format_window_label(start, end, tz)})",
+        label=f"1ª busca (últimas {initial_lookback_hours}h): {format_window_label(start, end, tz)}",
     )
 
 
