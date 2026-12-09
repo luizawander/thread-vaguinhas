@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
 import sqlite3
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 from .config import DEFAULT_DB_PATH, DEFAULT_INHIRE_TENANTS, TZ
 from .models import Job, JobLevel, JobStatus, PublishedPrecision, ScanRun, WorkMode
 from .schedule_window import ensure_tz
+from .text_utils import compute_job_fingerprint
 
 
 class JobStorage:
@@ -34,6 +35,9 @@ class JobStorage:
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            # WAL melhora concorrência entre varredura em background (escrita) e UI/API (leitura)
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS scan_runs (
@@ -58,6 +62,7 @@ class JobStorage:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     source TEXT NOT NULL,
                     external_id TEXT NOT NULL,
+                    content_fingerprint TEXT NOT NULL DEFAULT '',
                     title TEXT NOT NULL,
                     company TEXT NOT NULL,
                     location TEXT NOT NULL,
@@ -91,6 +96,22 @@ class JobStorage:
                 );
                 """
             )
+            # Migração idempotente para bancos criados antes da coluna content_fingerprint
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+            if "content_fingerprint" not in cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN content_fingerprint TEXT NOT NULL DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_fingerprint ON jobs(content_fingerprint)")
+
+            # Backfill de fingerprints vazios em registros antigos
+            missing_fp = conn.execute(
+                "SELECT id, company, title FROM jobs WHERE content_fingerprint = ''"
+            ).fetchall()
+            if missing_fp:
+                conn.executemany(
+                    "UPDATE jobs SET content_fingerprint = ? WHERE id = ?",
+                    [(compute_job_fingerprint(r["company"], r["title"]), r["id"]) for r in missing_fp],
+                )
+
             # Seed inicial dos tenants do InHire apenas se a tabela estiver vazia
             count = conn.execute("SELECT COUNT(*) AS cnt FROM inhire_tenants").fetchone()["cnt"]
             if count == 0:
@@ -200,6 +221,15 @@ class JobStorage:
 
     # ---------- Jobs ----------
 
+    def list_external_ids_by_source(self) -> dict[str, set[str]]:
+        """Retorna todos os external_ids agrupados por fonte (query leve sem limite fixo)."""
+        result: dict[str, set[str]] = {}
+        with self._connect() as conn:
+            rows = conn.execute("SELECT source, external_id FROM jobs").fetchall()
+            for r in rows:
+                result.setdefault(r["source"], set()).add(r["external_id"])
+        return result
+
     def job_exists(self, source: str, external_id: str) -> bool:
         with self._connect() as conn:
             row = conn.execute(
@@ -208,8 +238,26 @@ class JobStorage:
             ).fetchone()
             return row is not None
 
-    def insert_job_if_new(self, job: Job, run_id: int, now: datetime | None = None) -> tuple[bool, int]:
+    def fingerprint_exists(self, fingerprint: str) -> bool:
+        if not fingerprint:
+            return False
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM jobs WHERE content_fingerprint = ? LIMIT 1",
+                (fingerprint,),
+            ).fetchone()
+            return row is not None
+
+    def insert_job_if_new(
+        self,
+        job: Job,
+        run_id: int,
+        now: datetime | None = None,
+        *,
+        dedupe_cross_source: bool = True,
+    ) -> tuple[bool, int]:
         ts = ensure_tz(now or datetime.now(TZ)).isoformat()
+        fingerprint = compute_job_fingerprint(job.company, job.title)
         with self._connect() as conn:
             existing = conn.execute(
                 "SELECT id FROM jobs WHERE source = ? AND external_id = ?",
@@ -218,18 +266,27 @@ class JobStorage:
             if existing:
                 return False, int(existing["id"])
 
+            if dedupe_cross_source and fingerprint:
+                existing_fp = conn.execute(
+                    "SELECT id FROM jobs WHERE content_fingerprint = ? LIMIT 1",
+                    (fingerprint,),
+                ).fetchone()
+                if existing_fp:
+                    return False, int(existing_fp["id"])
+
             cur = conn.execute(
                 """
                 INSERT INTO jobs (
-                    source, external_id, title, company, location, work_mode, level,
+                    source, external_id, content_fingerprint, title, company, location, work_mode, level,
                     tech_tags, url, apply_url, published_at, published_precision,
                     published_raw, description_snippet, tweet_text, status,
                     first_seen_run_id, first_seen_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job.source,
                     job.external_id,
+                    fingerprint,
                     job.title,
                     job.company,
                     job.location,

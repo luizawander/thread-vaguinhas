@@ -107,3 +107,61 @@ def test_scanner_deduplicates_across_consecutive_runs(tmp_path: Path):
     deleted = call_route(app, "DELETE", "/api/jobs", source="linkedin")
     assert deleted == {"deleted_count": 2, "source": "linkedin"}
     assert call_route(app, "GET", "/api/jobs", source="linkedin")["count"] == 0
+
+
+class NamedFakeSource(BaseJobSource):
+    def __init__(self, source_name: str, items: list[RawJob]) -> None:
+        self.name = source_name
+        self.items = items
+
+    def fetch(self, window: ScanWindow, *, existing_ids=None, on_progress=None) -> list[RawJob]:
+        return list(self.items)
+
+
+def test_cross_source_fingerprint_deduplication_and_wal(tmp_path: Path):
+    db_path = tmp_path / "cross.db"
+    storage = JobStorage(db_path)
+    cfg = AppConfig(db_path=db_path)
+
+    # Verifica modo WAL ativo no SQLite
+    with storage._connect() as conn:
+        journal = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+    assert str(journal).lower() == "wal"
+
+    now = datetime(2026, 12, 8, 10, 0, tzinfo=TZ)
+    job_indeed = RawJob(
+        source="indeed",
+        external_id="in-999",
+        title="Pessoa Analista de Dados Júnior",
+        company="AMcom Ltda",
+        location="Remoto, Brazil",
+        url="https://br.indeed.com/viewjob?jk=999",
+        published_at=datetime(2026, 12, 7, 12, 0, tzinfo=TZ),
+        published_precision=PublishedPrecision.EXACT,
+    )
+    job_inhire_same = RawJob(
+        source="inhire",
+        external_id="amcom:uuid-999",
+        title="Pessoa Analista de Dados Junior",  # sem acento, empresa sem Ltda
+        company="AMcom",
+        location="BR",
+        url="https://amcom.inhire.app/vagas/uuid-999/dados",
+        published_at=datetime(2026, 12, 7, 12, 0, tzinfo=TZ),
+        published_precision=PublishedPrecision.EXACT,
+    )
+
+    scanner = JobScanner(
+        storage=storage,
+        config=cfg,
+        sources=[
+            NamedFakeSource("indeed", [job_indeed]),
+            NamedFakeSource("inhire", [job_inhire_same]),
+        ],
+    )
+    run = scanner.run_scan(mode="auto", now=now)
+    assert run.total_fetched == 2
+    assert run.total_new == 1
+    assert run.total_duplicates == 1
+
+    ext_ids = storage.list_external_ids_by_source()
+    assert ext_ids == {"indeed": {"in-999"}}

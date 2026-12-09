@@ -11,6 +11,7 @@ from .schedule_window import compute_scan_window, ensure_tz, is_published_within
 from .sources.base import BaseJobSource
 from .sources.registry import DEFAULT_SOURCE_REGISTRY, SourceContext, SourceRegistry
 from .storage import JobStorage
+from .text_utils import compute_job_fingerprint
 from .tweet_formatter import format_tweet
 
 logger = logging.getLogger(__name__)
@@ -169,10 +170,7 @@ class JobScanner:
         total_filtered_out = 0
 
         try:
-            existing_jobs = self.storage.list_jobs(limit=5000)
-            existing_by_source: dict[str, set[str]] = {}
-            for ej in existing_jobs:
-                existing_by_source.setdefault(ej.source, set()).add(ej.external_id)
+            existing_by_source = self.storage.list_external_ids_by_source()
 
             for source in active_sources:
                 if on_progress:
@@ -186,6 +184,10 @@ class JobScanner:
 
                 for raw in raw_jobs:
                     if self.storage.job_exists(raw.source, raw.external_id):
+                        total_duplicates += 1
+                        continue
+
+                    if self.storage.fingerprint_exists(compute_job_fingerprint(raw.company, raw.title)):
                         total_duplicates += 1
                         continue
 
