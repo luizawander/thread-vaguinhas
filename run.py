@@ -66,6 +66,17 @@ def main() -> None:
     win_cmd.add_argument("--mode", choices=("auto", "custom"), default="auto")
     win_cmd.add_argument("--hours", type=float, default=None)
 
+    # Comando medallion (resumo Bronze -> Silver -> Gold)
+    med_cmd = sub.add_parser("medallion", help="Exibe o resumo das camadas Bronze, Silver e Gold")
+    med_cmd.add_argument("--source", choices=source_choices, default="all")
+
+    # Comando reprocess (replay offline Bronze -> Silver -> Gold)
+    rep_cmd = sub.add_parser(
+        "reprocess",
+        help="Reprocessa offline a camada Bronze -> Silver aplicando os filtros atuais sem refazer scraping",
+    )
+    rep_cmd.add_argument("--source", choices=source_choices, default="all")
+
     args = parser.parse_args()
     command = args.command or "web"
 
@@ -106,6 +117,40 @@ def main() -> None:
             f"{run.total_duplicates} duplicadas | "
             f"{run.total_filtered_out} filtradas | "
             f"{run.total_fetched} brutas"
+        )
+        return
+
+    if command == "medallion":
+        scanner = JobScanner()
+        summary = scanner.storage.get_medallion_summary(source=args.source)
+        bronze = summary["bronze"]
+        silver = summary["silver"]
+        gold = summary["gold"]
+        print(f"=== Arquitetura Medallion ({summary['source']}) ===")
+        print(f"BRONZE (raw append-only): {bronze['total']} registros | por status: {bronze['by_processing_status']}")
+        print(f"SILVER (limpas & dedup):  {silver['total']} vagas | com linhagem Bronze: {silver['with_bronze_lineage']}")
+        print(f"GOLD   (thread ready):    {gold['thread_ready_jobs']} vagas prontas para curadoria/thread")
+        if gold["quality_funnel"]:
+            print("\nFunil de Qualidade ETL (gold_etl_quality_funnel):")
+            for row in gold["quality_funnel"]:
+                print(
+                    f"  - {row['source']:10s} | bronze={row['bronze_total']:4d} | aceitas={row['accepted']:3d} "
+                    f"({row['yield_rate_pct']}%) | dup_id={row['duplicate_id']} | "
+                    f"dup_cross={row['duplicate_cross_source']} | non_tech={row['non_tech']} | "
+                    f"wrong_level={row['wrong_level']} | out_of_window={row['out_of_window']}"
+                )
+        return
+
+    if command == "reprocess":
+        scanner = JobScanner()
+        src = None if args.source == "all" else args.source
+        result = scanner.reprocess_from_bronze(source=src)
+        print(
+            f"Reprocessamento offline Bronze -> Silver concluído: "
+            f"{result['promoted_to_silver']} promovidas | "
+            f"{result['reprocessed']} reavaliadas | "
+            f"{result['still_filtered']} ainda filtradas | "
+            f"{result['already_in_silver']} já na Silver"
         )
         return
 

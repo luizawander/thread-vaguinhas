@@ -1,76 +1,83 @@
 <div align="center">
 
-# Thread de Vaguinhas · Pipeline ETL & Curadoria Tech
+# Thread de Vaguinhas · Pipeline ETL Medallion & Curadoria Tech
 
-**Pipeline ETL incremental multi-fonte + plataforma web de curadoria e empacotamento de threads para divulgação de vagas Tech (Estágio, Trainee e Júnior — Brasil) no X/Twitter ([@HTMLUIZA](https://x.com/htmluiza)).**
+**Pipeline ETL incremental multi-fonte em Arquitetura Medallion (`Bronze → Silver → Gold`) + plataforma web de curadoria e empacotamento de threads para divulgação de vagas Tech (Estágio, Trainee e Júnior — Brasil) no X/Twitter ([@HTMLUIZA](https://x.com/htmluiza)).**
 
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-694671?style=flat-square&logo=python&logoColor=white)
+![Architecture Medallion](https://img.shields.io/badge/Architecture-Medallion%20(Bronze%20%C2%B7%20Silver%20%C2%B7%20Gold)-b46d22?style=flat-square)
 ![FastAPI](https://img.shields.io/badge/FastAPI-OpenAPI%20Tipado-2b8a6d?style=flat-square&logo=fastapi&logoColor=white)
-![Pydantic v2](https://img.shields.io/badge/Pydantic-v2-56375d?style=flat-square)
 ![SQLite WAL](https://img.shields.io/badge/SQLite-WAL%20Mode-38233e?style=flat-square&logo=sqlite&logoColor=white)
-![Pytest](https://img.shields.io/badge/Tests-30%20Passing-2b8a6d?style=flat-square&logo=pytest&logoColor=white)
+![Pytest](https://img.shields.io/badge/Tests-32%20Passing-2b8a6d?style=flat-square&logo=pytest&logoColor=white)
 ![Ruff](https://img.shields.io/badge/Lint-Ruff%20%2B%20CI-694671?style=flat-square)
 
 <br />
 
-![Pipeline ETL Animado — Thread de Vaguinhas](docs/assets/etl-pipeline.svg)
+![Arquitetura Medallion Animada — Thread de Vaguinhas](docs/assets/etl-pipeline.svg)
 
 </div>
 
 ---
 
-## O Problema & Visão de Engenharia
+## O Problema & Visão de Engenharia de Dados
 
 Divulgar vagas de entrada em tecnologia com recorrência semanal envolve desafios reais de **engenharia de dados** e **confiabilidade**:
 
 - **Fontes heterogêneas e instáveis**: cada plataforma expõe dados de forma distinta (HTML público paginado com rate-limit agressivo no LinkedIn, GraphQL no Indeed, API REST multi-tenant no InHire).
-- **Coleta incremental sem lacunas nem repetições**: uma busca não pode perder vagas publicadas na borda da janela anterior nem trazer de volta anúncios já revisados — inclusive quando a **mesma vaga** é publicada simultaneamente em dois sites diferentes.
-- **Alto ruído em buscas abertas**: termos como *"Júnior"* ou *"Estágio"* retornam vagas administrativas, comerciais ou de senioridade incorreta quando não há um motor de classificação rigoroso.
-- **Restrições reais de publicação no X/Twitter**: threads precisam agrupar 2 a 3 vagas por tweet respeitando o limite de **280 caracteres** com a regra oficial do encurtador `t.co` (qualquer URL equivale a **23 caracteres**).
+- **Rastreabilidade e reprocessamento sem refazer scraping**: se uma regra de classificação de vagas evoluir, não faz sentido gastar requisições externas novamente — os dados brutos precisam ser preservados para **replay offline**.
+- **Coleta incremental sem lacunas nem duplicatas cross-source**: uma busca não pode perder vagas publicadas na borda da janela anterior nem duplicar anúncios publicados simultaneamente em dois sites diferentes.
+- **Restrições reais de publicação no X/Twitter**: threads agrupam 2 a 3 vagas por tweet respeitando o limite de **280 caracteres** com a regra oficial do encurtador `t.co` (qualquer URL equivale a **23 caracteres**).
 
-Este projeto resolve esse fluxo ponta a ponta com arquitetura desacoplada, coleta **100% anônima** (sem credenciais ou cookies de contas pessoais), persistência transacional em **SQLite (WAL)**, API REST tipada em **FastAPI** e interface local de curadoria.
+Este projeto resolve o ciclo completo com **Arquitetura Medallion (`Bronze → Silver → Gold`)**, coleta **100% anônima**, persistência transacional em **SQLite (WAL)**, API REST tipada em **FastAPI** e dashboard web local.
 
 ---
 
-## Arquitetura do Pipeline ETL
+## Arquitetura Medallion (`Bronze → Silver → Gold`)
 
 ```mermaid
 flowchart LR
-    subgraph E["1. Extract (Fontes Plugáveis via SourceRegistry)"]
+    subgraph EXT["Extract (Fontes Plugáveis via SourceRegistry)"]
         LI["LinkedIn Guest\n21 queries booleanas OR\nf_TPR + backoff/jitter 429"]
         IN["Indeed Brasil\nGraphQL via JobSpy\nhours_old + is_remote"]
         IH["InHire Multi-Tenant\n41+ empresas tech em paralelo\nThreadPoolExecutor + X-Tenant"]
     end
 
-    subgraph T["2. Transform & Data Quality"]
-        WM["Watermark Incremental\nlast_run.window_end → now\n(independente por fonte)"]
-        CL["Classificador Tech & Nível\nEstágio · Trainee · Júnior\nBloqueia Sr/Pleno/Não-Tech"]
-        EN["Enriquecimento\nModalidade · 27 UFs · Tech Tags"]
-        FP["Deduplicação em 2 Camadas\n(source, external_id)\n+ SHA-256 cross-source"]
+    subgraph BRZ["Camada BRONZE (Raw · Append-Only · Lineage)"]
+        B_TBL[("bronze_raw_jobs\n• raw_payload (JSON bruto)\n• scan_run_id (FK)\n• processing_status\n• ingested_at")]
     end
 
-    subgraph L["3. Load (SQLite WAL)"]
-        DB[("data/vagas.db\n• jobs\n• scan_runs\n• inhire_tenants")]
+    subgraph SLV["Camada SILVER (Cleansed · Conformed · Deduplicated)"]
+        S_TBL[("jobs + VIEW silver_jobs\n• bronze_job_id (FK → Bronze)\n• UNIQUE(source, external_id)\n• SHA-256 cross-source fp\n• level · work_mode · state_uf · tech_tags")]
     end
 
-    subgraph S["4. Serve & Publish"]
-        API["FastAPI Modular\nRouters · AppContainer DI\nOpenAPI Tipado (/docs)"]
-        UI["Dashboard Web Local\nAbas por fonte · Filtros\nThread Packer (≤ 280 chars)"]
-        CLI["CLI (run.py)\nwindow · scan · web"]
-        CSV["ExportService\nStreaming CSV"]
+    subgraph GLD["Camada GOLD (Data Marts & Serving Views)"]
+        G1[("gold_etl_quality_funnel\nyield % e descartes por motivo")]
+        G2[("gold_market_metrics\nUF · remoto · nível · fonte")]
+        G3[("gold_thread_ready_jobs\nThread Packer X (≤ 280 chars)")]
     end
 
-    LI --> WM
-    IN --> WM
-    IH --> WM
-    WM --> CL --> EN --> FP --> DB
-    DB --> API
-    API --> UI
-    API --> CSV
-    DB --> CLI
+    LI --> B_TBL
+    IN --> B_TBL
+    IH --> B_TBL
+    B_TBL -->|"Transform + Filtro Tech + Watermark"| S_TBL
+    B_TBL -.->|"Reprocessamento Offline (sem HTTP)"| S_TBL
+    S_TBL --> G2
+    S_TBL --> G3
+    B_TBL --> G1
 ```
 
-### Comparativo das Fontes Implementadas
+### Responsabilidade de Cada Camada no SQLite (`data/vagas.db`)
+
+| Camada | Objeto no Banco | Papel no Pipeline | Benefício Prático |
+| :--- | :--- | :--- | :--- |
+| **Controle** | `scan_runs` | Watermarks (`window_start`, `window_end`), fontes executadas e totais por rodada | Garante coleta incremental exata e independente por fonte |
+| **Bronze** | `bronze_raw_jobs` | Tabela **append-only** com o `raw_payload` JSON completo de **100%** das vagas ingeridas + `processing_status` (`accepted`, `duplicate_id`, `duplicate_cross_source`, `wrong_level`, `non_tech`, `out_of_window`) | Auditoria completa e **reprocessamento offline** (`run.py reprocess` / `POST /api/medallion/reprocess`) sem novas chamadas externas |
+| **Silver** | `jobs` + `VIEW silver_jobs` | Registros limpos, tipados, normalizados (`state_uf`, `work_mode`, `level`, `tech_tags`), deduplicados em 2 camadas e ligados à origem via `bronze_job_id` | Fonte confiável de verdade com linhagem ponta a ponta (`Silver → Bronze → scan_runs`) |
+| **Gold** | `VIEW gold_thread_ready_jobs`<br>`VIEW gold_market_metrics`<br>`VIEW gold_etl_quality_funnel` | Views SQL prontas para consumo de produto e analytics (fila da thread, distribuição do mercado tech por UF/remoto/nível e taxa de aproveitamento do ETL por fonte) | Servidas diretamente pela API (`GET /api/medallion/summary`), CLI (`run.py medallion`), CSV e Dashboard |
+
+---
+
+## Comparativo das Fontes Implementadas
 
 | Fonte | Estratégia de Extração | Concorrência / Rate Limit | Precisão Temporal | Cobertura |
 | :--- | :--- | :--- | :--- | :--- |
@@ -83,20 +90,18 @@ flowchart LR
 ## Decisões Arquiteturais & Padrões Aplicados
 
 1. **Registry Pattern + Instanciação Lazy** (`src/vagas/sources/registry.py`)
-   - Todas as fontes são registradas via factories em `SourceRegistry`. O `JobScanner` instancia apenas as fontes solicitadas na execução e tanto o CLI (`run.py`) quanto a API/UI descobrem automaticamente novas fontes sem código hardcoded.
+   - Fontes registradas via factories em `SourceRegistry`. O `JobScanner` instancia apenas as fontes selecionadas e CLI, API e abas da UI se atualizam automaticamente.
 2. **Inversão de Dependência via `Protocol`** (`src/vagas/sources/protocols.py`)
-   - O coletor do InHire depende apenas dos contratos `InHireTenantReader` e callback `on_tenant_resolved`, permanecendo desacoplado da implementação concreta de `JobStorage`.
+   - O coletor do InHire depende apenas do protocolo `InHireTenantReader` e de um callback, sem acoplamento direto a `JobStorage`.
 3. **Separação Estrita entre Domínio, Serviços e Camada HTTP**
-   - `BackgroundScanService` (`src/vagas/services/scan_runner.py`) e `ExportService` (`src/vagas/services/export_service.py`) encapsulam regras operacionais fora dos routers FastAPI, permitindo testes unitários diretos sem subir servidor HTTP.
+   - `BackgroundScanService` (`src/vagas/services/scan_runner.py`) e `ExportService` (`src/vagas/services/export_service.py`) encapsulam regras operacionais fora dos routers FastAPI.
    - `AppContainer` (`src/vagas/web/dependencies.py`) centraliza injeção de dependências via `app.state.container` e valida filtros de fonte contra o `SourceRegistry`.
-4. **Watermark Incremental Independente por Fonte** (`src/vagas/schedule_window.py`)
-   - Cada execução oficial grava `window_end` em `scan_runs` (`America/Sao_Paulo`). Na 1ª rodada de uma fonte, aplica lookback padrão de **72h**; nas seguintes, encadeia exatamente `last_run.window_end → now`. Modo de teste (`--test-run` / checkbox na UI) executa sem mover o ponteiro.
-5. **Deduplicação em Duas Camadas + SQLite WAL** (`src/vagas/storage.py`, `src/vagas/text_utils.py`)
-   - **Intra-fonte**: `UNIQUE(source, external_id)` + lookup leve via `list_external_ids_by_source()` (sem teto de paginação).
-   - **Cross-source**: `content_fingerprint = SHA-256(empresa_normalizada | titulo_normalizado)[:16]` impede que a mesma vaga anunciada no Indeed e no InHire seja duplicada na curadoria.
-   - **Concorrência**: SQLite configurado com `PRAGMA journal_mode=WAL` e `synchronous=NORMAL` para leitura simultânea da UI durante gravações em background, com migração idempotente de schema na inicialização.
-6. **Thread Packer com Regra `t.co` do X/Twitter** (`src/vagas/tweet_formatter.py`)
-   - Extrai automaticamente a UF entre os 27 estados brasileiros (incluindo mapeamento de capitais/regiões metropolitanas), omite o estado em vagas **Remotas**, remove ruído visual e empacota até **3 vagas por tweet** dentro do limite exato de **280 caracteres** (URL = 23 chars):
+4. **Deduplicação em Duas Camadas + SQLite WAL** (`src/vagas/storage.py`, `src/vagas/text_utils.py`)
+   - **Intra-fonte**: `UNIQUE(source, external_id)` + lookup leve via `list_external_ids_by_source()`.
+   - **Cross-source**: `content_fingerprint = SHA-256(empresa_normalizada | titulo_normalizado)[:16]` impede duplicatas entre fontes diferentes.
+   - **Concorrência**: `PRAGMA journal_mode=WAL` + migração idempotente de schema na inicialização.
+5. **Thread Packer com Regra `t.co` do X/Twitter** (`src/vagas/tweet_formatter.py`)
+   - Extrai automaticamente a UF entre os 27 estados brasileiros (incluindo mapeamento de capitais/regiões metropolitanas), omite o estado em vagas **Remotas** e empacota até **3 vagas por tweet** dentro do limite exato de **280 caracteres** (`URL = 23 chars`):
    ```text
    AMcom
    Pessoa Analista de Dados Júnior - Remoto
@@ -106,8 +111,8 @@ flowchart LR
    Analista de Dados Junior - Presencial - PR
    https://vitru.inhire.app/vagas/...
    ```
-7. **Testes Arquiteturais & CI Contínuo** (`tests/test_architecture.py`, `.github/workflows/ci.yml`)
-   - Além de testes unitários de parsers, filtros, janela temporal, deduplicação e formatação, há uma suíte dedicada a validar **invariantes arquiteturais** (desacoplamento de protocolos, instanciação lazy, schemas OpenAPI tipados e validação consistente de fontes).
+6. **Testes Arquiteturais, Medallion & CI Contínuo** (`tests/test_architecture.py`, `tests/test_medallion.py`, `.github/workflows/ci.yml`)
+   - `32` testes cobrindo invariantes arquiteturais, linhagem Bronze → Silver → Gold, reprocessamento offline, deduplicação cross-source, parsers, filtros e schemas OpenAPI.
 
 ---
 
@@ -115,37 +120,37 @@ flowchart LR
 
 ```text
 vagas/
-├── .github/workflows/ci.yml      # CI (Ruff + Pytest em Python 3.11, 3.12 e 3.13)
-├── docs/assets/etl-pipeline.svg  # Diagrama animado do pipeline ETL
-├── run.py                        # Entrypoint único (Web + CLI)
-├── pyproject.toml                # Metadados, dependências, Pytest e Ruff
+├── .github/workflows/ci.yml        # CI (Ruff + Pytest em Python 3.11, 3.12 e 3.13)
+├── docs/assets/etl-pipeline.svg    # Diagrama animado da Arquitetura Medallion
+├── run.py                          # Entrypoint único (Web + CLI + Medallion Replay)
+├── pyproject.toml                  # Metadados, dependências, Pytest e Ruff
 ├── src/vagas/
-│   ├── config.py                 # Queries booleanas, tenants InHire e AppConfig imutável
-│   ├── models.py                 # Entidades de domínio (Job, RawJob, ScanRun, ScanWindow)
-│   ├── text_utils.py             # Normalização Unicode, slugify e fingerprint SHA-256
-│   ├── schedule_window.py        # Cálculo de watermark incremental e janela temporal
-│   ├── filters.py                # Motor de classificação (nível, área tech, modalidade, tags)
-│   ├── tweet_formatter.py        # Extração de UF, formatação limpa e Thread Packer (t.co)
-│   ├── scanner.py                # Orquestrador ETL (Extract → Transform → Load)
-│   ├── storage.py                # Persistência SQLite (WAL), migração e auditoria de runs
+│   ├── config.py                   # Queries booleanas, tenants InHire e AppConfig
+│   ├── models.py                   # Entidades de domínio + BronzeProcessingStatus
+│   ├── text_utils.py               # Normalização Unicode, slugify e SHA-256 fingerprint
+│   ├── schedule_window.py          # Cálculo de watermark incremental por fonte
+│   ├── filters.py                  # Motor de classificação (nível, área tech, modalidade, tags)
+│   ├── tweet_formatter.py          # Extração de UF, formatação limpa e Thread Packer (t.co)
+│   ├── scanner.py                  # Orquestrador Medallion (Extract → Bronze → Silver + Replay)
+│   ├── storage.py                  # SQLite WAL, tabelas Bronze/Silver e views Gold
 │   ├── services/
-│   │   ├── scan_runner.py        # Execução assíncrona desacoplada da camada HTTP
-│   │   └── export_service.py     # Geração de CSV em memória
+│   │   ├── scan_runner.py          # Execução assíncrona desacoplada da camada HTTP
+│   │   └── export_service.py       # Geração de CSV em memória
 │   ├── sources/
-│   │   ├── base.py               # Contrato abstrato BaseJobSource
-│   │   ├── protocols.py          # Protocols de inversão de dependência
-│   │   ├── registry.py           # SourceRegistry + SourceContext (factories lazy)
-│   │   ├── linkedin.py           # Coletor público anônimo do LinkedIn
-│   │   ├── indeed.py             # Coletor GraphQL do Indeed Brasil
-│   │   └── inhire.py             # Coletor paralelo multi-tenant do InHire
+│   │   ├── base.py                 # Contrato abstrato BaseJobSource
+│   │   ├── protocols.py            # Protocols de inversão de dependência
+│   │   ├── registry.py             # SourceRegistry + SourceContext (factories lazy)
+│   │   ├── linkedin.py             # Coletor público anônimo do LinkedIn
+│   │   ├── indeed.py               # Coletor GraphQL do Indeed Brasil
+│   │   └── inhire.py               # Coletor paralelo multi-tenant do InHire
 │   └── web/
-│       ├── app.py                # Factory create_app + composição do AppContainer
-│       ├── dependencies.py       # Injeção de dependências e validação de filtros
-│       ├── schemas.py            # Contratos Pydantic v2 expostos no OpenAPI
-│       ├── state.py              # Estado thread-safe da varredura em andamento
-│       ├── routers/              # Endpoints modulados (jobs, scan, sources, inhire, system)
-│       └── static/               # Interface local de curadoria (@HTMLUIZA)
-└── tests/                        # 30 testes (unitários, integração e arquiteturais)
+│       ├── app.py                  # Factory create_app + composição do AppContainer
+│       ├── dependencies.py         # Injeção de dependências e validação de filtros
+│       ├── schemas.py              # Contratos Pydantic v2 expostos no OpenAPI
+│       ├── state.py                # Estado thread-safe da varredura em andamento
+│       ├── routers/                # Endpoints (jobs, scan, sources, inhire, medallion, system)
+│       └── static/                 # Interface local de curadoria (@HTMLUIZA)
+└── tests/                          # 32 testes (unitários, integração, Medallion e arquitetura)
 ```
 
 ---
@@ -169,46 +174,44 @@ python run.py web --port 8085
 ```
 
 - **Dashboard de curadoria:** `http://127.0.0.1:8000`
-- **Documentação interativa da API (Swagger / OpenAPI):** `http://127.0.0.1:8000/docs`
+- **Swagger / OpenAPI tipado:** `http://127.0.0.1:8000/docs`
+- **Resumo Medallion (JSON):** `http://127.0.0.1:8000/api/medallion/summary`
 
 ### 3. Comandos via Terminal (CLI)
 
 ```powershell
 # Inspecionar a próxima janela incremental de uma fonte
 python run.py window --source linkedin
-python run.py window --source indeed
-python run.py window --source inhire
 
-# Rodar varredura oficial (avança o watermark da fonte)
+# Rodar varredura oficial (Extract -> Bronze -> Silver -> Gold)
 python run.py scan --source linkedin
 python run.py scan --source indeed
 python run.py scan --source inhire
 python run.py scan --source all
 
-# Rodar varredura de teste (últimas 24h, sem alterar o ponteiro oficial)
-python run.py scan --source indeed --mode custom --hours 24 --pages 1 --test-run
+# Exibir métricas das camadas Bronze, Silver e Gold + funil de qualidade ETL
+python run.py medallion
+
+# Reprocessar offline Bronze -> Silver após ajustar filtros (zero requisições externas)
+python run.py reprocess --source all
 ```
 
 ---
 
 ## Como Adicionar uma Nova Fonte (ex.: Gupy, Greenhouse, Lever)
 
-Graças ao `SourceRegistry`, adicionar uma nova plataforma requer apenas **3 passos**:
-
-1. Criar `src/vagas/sources/<nova_fonte>.py` herdando de `BaseJobSource` (`name`, `display_name`, `badge_text`, `accent_color` e método `fetch()`).
+1. Criar `src/vagas/sources/<nova_fonte>.py` herdando de `BaseJobSource`.
 2. Registrar a factory em `build_default_registry()` dentro de [`src/vagas/sources/registry.py`](src/vagas/sources/registry.py).
-3. Rodar os testes — o **CLI (`run.py`)**, a **API REST (`/api/sources`, `/api/scan`)**, o **watermark independente** e a **nova aba na interface web** passam a funcionar automaticamente.
+3. Rodar `pytest -v` — o **CLI**, a **API**, a **camada Medallion** e a **nova aba na interface web** passam a funcionar automaticamente.
 
 ---
 
 ## Qualidade, Testes e CI
 
 ```powershell
-# Executar toda a suíte de testes (unitários + integração + arquitetura)
+# Executar toda a suíte de testes (unitários + Medallion + arquitetura)
 .venv\Scripts\python.exe -m pytest -v
 
 # Executar lint com Ruff
 ruff check src tests run.py
 ```
-
-> **Dica para demonstração visual no GitHub:** além do diagrama animado do ETL acima (`docs/assets/etl-pipeline.svg`), você pode gravar um clipe curto (15–20s) da interface rodando uma varredura ao vivo e montando uma thread e adicioná-lo como `docs/assets/demo.gif` ou vídeo `.mp4` logo abaixo do cabeçalho.

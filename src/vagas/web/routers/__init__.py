@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from . import inhire, jobs, scan, sources, system
+from . import inhire, jobs, medallion, scan, sources, system
 
 ALL_ROUTERS = (
     system.router,
@@ -8,6 +8,7 @@ ALL_ROUTERS = (
     scan.router,
     jobs.router,
     inhire.router,
+    medallion.router,
 )
 
-__all__ = ["ALL_ROUTERS", "inhire", "jobs", "scan", "sources", "system"]
+__all__ = ["ALL_ROUTERS", "inhire", "jobs", "medallion", "scan", "sources", "system"]

@@ -268,3 +268,59 @@ class ThreadPreviewResponse(BaseModel):
     total_jobs: int
     total_tweets: int
     tweets: list[ThreadTweetSchema]
+
+
+# ---------- Medallion Architecture Schemas ----------
+
+
+class BronzeLayerSummarySchema(BaseModel):
+    total: int
+    by_processing_status: dict[str, int]
+
+
+class SilverLayerSummarySchema(BaseModel):
+    total: int
+    with_bronze_lineage: int
+
+
+class QualityFunnelRowSchema(BaseModel):
+    source: str
+    bronze_total: int
+    accepted: int
+    duplicate_id: int
+    duplicate_cross_source: int
+    out_of_window: int
+    wrong_level: int
+    non_tech: int
+    yield_rate_pct: float
+
+
+class MarketMetricRowSchema(BaseModel):
+    source: str
+    level: str
+    work_mode: str
+    region_key: str
+    total_jobs: int
+    curated_jobs: int
+
+
+class GoldLayerSummarySchema(BaseModel):
+    thread_ready_jobs: int
+    quality_funnel: list[QualityFunnelRowSchema]
+    market_metrics: list[MarketMetricRowSchema]
+
+
+class MedallionSummaryResponse(BaseModel):
+    source: str
+    bronze: BronzeLayerSummarySchema
+    silver: SilverLayerSummarySchema
+    gold: GoldLayerSummarySchema
+
+
+class ReprocessBronzeResponse(BaseModel):
+    source: str
+    bronze_scanned: int
+    reprocessed: int
+    promoted_to_silver: int
+    still_filtered: int
+    already_in_silver: int

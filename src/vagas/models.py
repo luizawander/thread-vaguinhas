@@ -32,6 +32,16 @@ class PublishedPrecision(StrEnum):
     UNKNOWN = "unknown"
 
 
+class BronzeProcessingStatus(StrEnum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    DUPLICATE_ID = "duplicate_id"
+    DUPLICATE_CROSS_SOURCE = "duplicate_cross_source"
+    OUT_OF_WINDOW = "out_of_window"
+    WRONG_LEVEL = "wrong_level"
+    NON_TECH = "non_tech"
+
+
 @dataclass(frozen=True)
 class ScanWindow:
     start: datetime
@@ -71,6 +81,51 @@ class RawJob:
     hint_level: str | None = None
     seniority_raw: str = ""
 
+    def to_raw_payload(self) -> dict[str, object]:
+        return {
+            "source": self.source,
+            "external_id": self.external_id,
+            "title": self.title,
+            "company": self.company,
+            "location": self.location,
+            "url": self.url,
+            "published_at": self.published_at.isoformat() if self.published_at else None,
+            "published_precision": self.published_precision.value,
+            "published_raw": self.published_raw,
+            "work_mode_hint": self.work_mode_hint,
+            "description": self.description,
+            "apply_url": self.apply_url,
+            "hint_level": self.hint_level,
+            "seniority_raw": self.seniority_raw,
+        }
+
+    @classmethod
+    def from_raw_payload(cls, payload: dict[str, object]) -> RawJob:
+        pub_raw = payload.get("published_at")
+        published_at = datetime.fromisoformat(str(pub_raw)) if pub_raw else None
+        precision_raw = str(payload.get("published_precision") or PublishedPrecision.UNKNOWN.value)
+        try:
+            precision = PublishedPrecision(precision_raw)
+        except ValueError:
+            precision = PublishedPrecision.UNKNOWN
+
+        return cls(
+            source=str(payload.get("source") or ""),
+            external_id=str(payload.get("external_id") or ""),
+            title=str(payload.get("title") or ""),
+            company=str(payload.get("company") or ""),
+            location=str(payload.get("location") or ""),
+            url=str(payload.get("url") or ""),
+            published_at=published_at,
+            published_precision=precision,
+            published_raw=str(payload.get("published_raw") or ""),
+            work_mode_hint=str(payload.get("work_mode_hint") or ""),
+            description=str(payload.get("description") or ""),
+            apply_url=str(payload["apply_url"]) if payload.get("apply_url") else None,
+            hint_level=str(payload["hint_level"]) if payload.get("hint_level") else None,
+            seniority_raw=str(payload.get("seniority_raw") or ""),
+        )
+
 
 @dataclass
 class Job:
@@ -90,6 +145,8 @@ class Job:
     published_raw: str = ""
     description_snippet: str = ""
     status: JobStatus = JobStatus.NEW
+    state_uf: str = ""
+    bronze_job_id: int | None = None
     id: int | None = None
     first_seen_run_id: int | None = None
     first_seen_at: datetime | None = None
@@ -103,6 +160,7 @@ class Job:
             "title": self.title,
             "company": self.company,
             "location": self.location,
+            "state_uf": self.state_uf,
             "work_mode": self.work_mode.value,
             "level": self.level.value,
             "tech_tags": self.tech_tags,
@@ -114,6 +172,7 @@ class Job:
             "description_snippet": self.description_snippet,
             "tweet_text": self.tweet_text,
             "status": self.status.value,
+            "bronze_job_id": self.bronze_job_id,
             "first_seen_run_id": self.first_seen_run_id,
             "first_seen_at": self.first_seen_at.isoformat() if self.first_seen_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
