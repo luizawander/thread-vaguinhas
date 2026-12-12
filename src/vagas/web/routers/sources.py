@@ -94,5 +94,5 @@ def get_stats(
     return StatsResponse(
         source=source,
         jobs=JobStatsSchema(**raw_stats),
-        scan=scan_state.snapshot(),
+        scan=scan_state.snapshot(source=source),
     )

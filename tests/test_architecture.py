@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -231,6 +232,7 @@ def test_read_endpoints_reject_unknown_source_consistently(tmp_path: Path):
         "/api/window/preview",
         "/api/stats",
         "/api/runs",
+        "/api/scan/status",
         "/api/jobs",
         "/api/jobs/export.csv",
         "/api/thread/preview",
@@ -331,3 +333,142 @@ def test_export_service_and_background_scan_service_without_http(tmp_path: Path)
     with pytest.raises(ScanAlreadyRunningError):
         service.trigger(ScanTriggerParams(sources=["dummy"]))
     state.finish()
+
+
+def test_parallel_scans_across_different_sources_and_same_source_conflict(tmp_path: Path):
+    from vagas.models import PublishedPrecision
+
+    entered = {"linkedin": threading.Event(), "indeed": threading.Event()}
+    release = {"linkedin": threading.Event(), "indeed": threading.Event()}
+    threads: list[threading.Thread] = []
+
+    class _BarrierSource(BaseJobSource):
+        def __init__(self, source_name: str, jobs: list[RawJob]) -> None:
+            self.name = source_name
+            self.display_name = source_name.title()
+            self._jobs = jobs
+
+        def fetch(self, window: ScanWindow, *, existing_ids=None, on_progress=None) -> list[RawJob]:
+            if on_progress:
+                on_progress(f"Buscando em {self.name}...")
+            entered[self.name].set()
+            assert release[self.name].wait(timeout=5.0), f"Timeout aguardando liberação de {self.name}"
+            return list(self._jobs)
+
+    now = datetime.now(TZ)
+    li_job = RawJob(
+        source="linkedin",
+        external_id="li-1",
+        title="Estágio em Engenharia de Dados",
+        company="Empresa Paralela",
+        location="Remoto",
+        url="https://linkedin.com/jobs/view/li-1",
+        published_at=now,
+        published_precision=PublishedPrecision.EXACT,
+    )
+    in_job = RawJob(
+        source="indeed",
+        external_id="in-1",
+        title="Desenvolvedor Python Júnior",
+        company="Outra Empresa",
+        location="São Paulo, SP",
+        url="https://br.indeed.com/viewjob?jk=in-1",
+        published_at=now,
+        published_precision=PublishedPrecision.EXACT,
+    )
+    # Mesma vaga do LinkedIn para validar deduplicação cross-source sob concorrência
+    in_dup_job = RawJob(
+        source="indeed",
+        external_id="in-dup",
+        title="Estágio em Engenharia de Dados",
+        company="Empresa Paralela",
+        location="Remoto",
+        url="https://br.indeed.com/viewjob?jk=in-dup",
+        published_at=now,
+        published_precision=PublishedPrecision.EXACT,
+    )
+
+    registry = SourceRegistry()
+    registry.register("linkedin", lambda ctx: _BarrierSource("linkedin", [li_job]))
+    registry.register("indeed", lambda ctx: _BarrierSource("indeed", [in_job, in_dup_job]))
+
+    cfg = AppConfig(db_path=tmp_path / "parallel.db")
+    storage = JobStorage(cfg.db_path)
+    state = ScanStateManager()
+
+    def start_tracked(fn):
+        t = threading.Thread(target=fn, daemon=True)
+        threads.append(t)
+        t.start()
+
+    service = BackgroundScanService(
+        config=cfg,
+        storage=storage,
+        scan_state=state,
+        registry=registry,
+        thread_starter=start_tracked,
+    )
+
+    # 1. Inicia LinkedIn
+    snap_li = service.trigger(ScanTriggerParams(sources=["linkedin"], mode="custom", custom_hours=24))
+    assert snap_li.running is True
+    assert entered["linkedin"].wait(timeout=5.0)
+
+    # 2. Tentar rodar LinkedIn novamente enquanto ainda está rodando deve falhar
+    with pytest.raises(ScanAlreadyRunningError):
+        service.trigger(ScanTriggerParams(sources=["linkedin"], mode="custom", custom_hours=24))
+
+    # 3. Iniciar Indeed enquanto LinkedIn ainda roda deve funcionar em paralelo!
+    snap_in = service.trigger(ScanTriggerParams(sources=["indeed"], mode="custom", custom_hours=24))
+    assert snap_in.running is True
+    assert entered["indeed"].wait(timeout=5.0)
+
+    global_snap = state.snapshot()
+    assert global_snap.running is True
+    assert set(global_snap.active_sources) == {"linkedin", "indeed"}
+    assert global_snap.by_source["linkedin"].running is True
+    assert global_snap.by_source["indeed"].running is True
+
+    # 4. Com todas as fontes ocupadas, pedir "all" deve dar ScanAlreadyRunningError
+    with pytest.raises(ScanAlreadyRunningError):
+        service.trigger(ScanTriggerParams(sources=["all"], mode="custom", custom_hours=24))
+
+    # 5. Libera ambas as threads simultaneamente e aguarda conclusão
+    release["linkedin"].set()
+    release["indeed"].set()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    final_snap = state.snapshot()
+    assert final_snap.running is False
+    assert final_snap.active_sources == []
+    assert final_snap.by_source["linkedin"].last_error is None
+    assert final_snap.by_source["indeed"].last_error is None
+
+    # Deve haver exatamente 2 vagas na Silver (li_job + in_job; in_dup_job deduplicada cross-source)
+    all_jobs = storage.list_jobs(limit=50)
+    assert len(all_jobs) == 2
+
+
+def test_scanner_run_scan_fetches_multiple_sources_in_parallel(tmp_path: Path):
+    barrier = threading.Barrier(2, timeout=5.0)
+
+    class _ConcurrentSource(BaseJobSource):
+        def __init__(self, source_name: str) -> None:
+            self.name = source_name
+            self.display_name = source_name.title()
+
+        def fetch(self, window: ScanWindow, *, existing_ids=None, on_progress=None) -> list[RawJob]:
+            # Só passa se ambas as fontes estiverem executando fetch() simultaneamente
+            barrier.wait()
+            return []
+
+    cfg = AppConfig(db_path=tmp_path / "barrier.db")
+    scanner = JobScanner(
+        storage=JobStorage(cfg.db_path),
+        config=cfg,
+        sources=[_ConcurrentSource("linkedin"), _ConcurrentSource("indeed")],
+    )
+    run = scanner.run_scan(mode="custom", custom_hours=24, now=datetime(2026, 12, 8, 10, 0, tzinfo=TZ))
+    assert run.status == "completed"
+    assert run.sources == ["linkedin", "indeed"]

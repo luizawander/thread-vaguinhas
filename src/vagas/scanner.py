@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from .config import AppConfig, TZ
@@ -188,50 +189,68 @@ class JobScanner:
         try:
             existing_by_source = self.storage.list_external_ids_by_source()
 
-            for source in active_sources:
+            def _fetch_source(src: BaseJobSource) -> list[RawJob]:
                 if on_progress:
-                    on_progress(f"Iniciando coleta na fonte: {source.name}...")
-                raw_jobs = source.fetch(
+                    on_progress(f"Iniciando coleta na fonte: {src.name}...")
+                return src.fetch(
                     window,
-                    existing_ids=existing_by_source.get(source.name, set()),
+                    existing_ids=existing_by_source.get(src.name, set()),
                     on_progress=on_progress,
                 )
+
+            if len(active_sources) > 1:
+                with ThreadPoolExecutor(max_workers=len(active_sources)) as executor:
+                    futures = {
+                        src.name: executor.submit(_fetch_source, src)
+                        for src in active_sources
+                    }
+                    fetched_by_source = {
+                        src.name: futures[src.name].result()
+                        for src in active_sources
+                    }
+            else:
+                only = active_sources[0]
+                fetched_by_source = {only.name: _fetch_source(only)}
+
+            for source in active_sources:
+                raw_jobs = fetched_by_source[source.name]
                 total_fetched += len(raw_jobs)
 
                 for raw in raw_jobs:
-                    # 1. Camada Bronze (Raw / Append-only): preserva toda vaga bruta ingerida
-                    bronze_id = self.storage.insert_bronze_job(
-                        raw,
-                        run_id=run_id,
-                        processing_status=BronzeProcessingStatus.PENDING,
-                        ingested_at=started_at,
-                    )
+                    with self.storage.write_lock():
+                        # 1. Camada Bronze (Raw / Append-only): preserva toda vaga bruta ingerida
+                        bronze_id = self.storage.insert_bronze_job(
+                            raw,
+                            run_id=run_id,
+                            processing_status=BronzeProcessingStatus.PENDING,
+                            ingested_at=started_at,
+                        )
 
-                    if self.storage.job_exists(raw.source, raw.external_id):
-                        self.storage.update_bronze_status(bronze_id, BronzeProcessingStatus.DUPLICATE_ID)
-                        total_duplicates += 1
-                        continue
+                        if self.storage.job_exists(raw.source, raw.external_id):
+                            self.storage.update_bronze_status(bronze_id, BronzeProcessingStatus.DUPLICATE_ID)
+                            total_duplicates += 1
+                            continue
 
-                    if self.storage.fingerprint_exists(compute_job_fingerprint(raw.company, raw.title)):
-                        self.storage.update_bronze_status(bronze_id, BronzeProcessingStatus.DUPLICATE_CROSS_SOURCE)
-                        total_duplicates += 1
-                        continue
+                        if self.storage.fingerprint_exists(compute_job_fingerprint(raw.company, raw.title)):
+                            self.storage.update_bronze_status(bronze_id, BronzeProcessingStatus.DUPLICATE_CROSS_SOURCE)
+                            total_duplicates += 1
+                            continue
 
-                    # 2. Transform (Bronze -> Silver): aplica regras de janela, senioridade e área tech
-                    job, reason = self._evaluate_raw_job(raw, window, bronze_job_id=bronze_id)
-                    if job is None:
-                        self.storage.update_bronze_status(bronze_id, reason)
-                        total_filtered_out += 1
-                        continue
+                        # 2. Transform (Bronze -> Silver): aplica regras de janela, senioridade e área tech
+                        job, reason = self._evaluate_raw_job(raw, window, bronze_job_id=bronze_id)
+                        if job is None:
+                            self.storage.update_bronze_status(bronze_id, reason)
+                            total_filtered_out += 1
+                            continue
 
-                    # 3. Camada Silver (jobs): grava vaga limpa e enriquecida com linhagem para Bronze
-                    inserted, _ = self.storage.insert_job_if_new(job, run_id=run_id, now=started_at)
-                    if inserted:
-                        self.storage.update_bronze_status(bronze_id, BronzeProcessingStatus.ACCEPTED)
-                        total_new += 1
-                    else:
-                        self.storage.update_bronze_status(bronze_id, BronzeProcessingStatus.DUPLICATE_ID)
-                        total_duplicates += 1
+                        # 3. Camada Silver (jobs): grava vaga limpa e enriquecida com linhagem para Bronze
+                        inserted, _ = self.storage.insert_job_if_new(job, run_id=run_id, now=started_at)
+                        if inserted:
+                            self.storage.update_bronze_status(bronze_id, BronzeProcessingStatus.ACCEPTED)
+                            total_new += 1
+                        else:
+                            self.storage.update_bronze_status(bronze_id, BronzeProcessingStatus.DUPLICATE_ID)
+                            total_duplicates += 1
 
             finished_at = ensure_tz(datetime.now(TZ), self.config.timezone)
             self.storage.complete_scan_run(

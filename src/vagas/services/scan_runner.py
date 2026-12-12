@@ -60,43 +60,72 @@ class BackgroundScanService:
         threading.Thread(target=target, daemon=True).start()
 
     def trigger(self, params: ScanTriggerParams) -> ScanStatusSchema:
-        requested_sources = [s for s in (params.sources or []) if s and s != "all"]
+        raw_sources = [s for s in (params.sources or []) if s]
+        is_all_request = not raw_sources or "all" in raw_sources
+        requested_sources = [s for s in raw_sources if s != "all"]
         unknown = [s for s in requested_sources if not self._registry.is_registered(s)]
         if unknown:
             raise UnknownSourcesError(unknown=unknown, available=self._registry.names())
 
-        if not self._scan_state.start("Preparando varredura...", requested_sources):
-            raise ScanAlreadyRunningError("Já existe uma varredura em andamento.")
+        if is_all_request:
+            target_sources = list(self._registry.names())
+            started_sources = self._scan_state.start_available("Preparando varredura...", target_sources)
+            if not started_sources:
+                raise ScanAlreadyRunningError("Todas as fontes já estão com varredura em andamento.")
+        else:
+            # Remove duplicatas preservando ordem
+            unique_sources = list(dict.fromkeys(requested_sources))
+            if not self._scan_state.start("Preparando varredura...", unique_sources):
+                running_now = set(self._scan_state.running_sources())
+                conflicts = [s for s in unique_sources if s in running_now]
+                conflict_label = ", ".join(conflicts) if conflicts else ", ".join(unique_sources)
+                raise ScanAlreadyRunningError(
+                    f"Já existe uma varredura em andamento para: {conflict_label}."
+                )
+            started_sources = unique_sources
 
         run_cfg = self._config.with_scan_overrides(
             pages_per_query=params.pages_per_query,
             fetch_details=params.fetch_details,
         )
 
-        def worker() -> None:
-            scanner = JobScanner(
-                storage=self._storage,
-                config=run_cfg,
-                registry=self._registry,
-            )
-            try:
-                run = scanner.run_scan(
-                    mode=params.mode,
-                    custom_hours=params.custom_hours,
-                    is_official=params.is_official,
-                    source_names=requested_sources or None,
-                    on_progress=self._scan_state.set_progress,
+        def make_worker(source_name: str) -> Callable[[], None]:
+            def worker() -> None:
+                scanner = JobScanner(
+                    storage=self._storage,
+                    config=run_cfg,
+                    registry=self._registry,
                 )
-                src_label = ", ".join(run.sources)
-                self._scan_state.finish(
-                    run_id=run.id,
-                    message=(
-                        f"Varredura #{run.id} ({src_label}) concluída: {run.total_new} novas vagas "
-                        f"({run.total_duplicates} duplicadas, {run.total_filtered_out} filtradas)."
-                    ),
-                )
-            except Exception as exc:
-                self._scan_state.finish(error=str(exc), message=f"Erro na varredura: {exc}")
+                try:
+                    run = scanner.run_scan(
+                        mode=params.mode,
+                        custom_hours=params.custom_hours,
+                        is_official=params.is_official,
+                        source_names=[source_name],
+                        on_progress=lambda msg: self._scan_state.set_progress(
+                            msg, source=source_name
+                        ),
+                    )
+                    src_label = ", ".join(run.sources)
+                    self._scan_state.finish(
+                        run_id=run.id,
+                        sources=[source_name],
+                        message=(
+                            f"Varredura #{run.id} ({src_label}) concluída: {run.total_new} novas vagas "
+                            f"({run.total_duplicates} duplicadas, {run.total_filtered_out} filtradas)."
+                        ),
+                    )
+                except Exception as exc:
+                    self._scan_state.finish(
+                        error=str(exc),
+                        sources=[source_name],
+                        message=f"Erro na varredura ({source_name}): {exc}",
+                    )
 
-        self._thread_starter(worker)
-        return self._scan_state.snapshot()
+            return worker
+
+        for src_name in started_sources:
+            self._thread_starter(make_worker(src_name))
+
+        snapshot_source = started_sources[0] if len(started_sources) == 1 else None
+        return self._scan_state.snapshot(source=snapshot_source)

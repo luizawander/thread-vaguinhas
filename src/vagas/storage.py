@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -27,24 +28,34 @@ class JobStorage:
     def __init__(self, db_path: Path = DEFAULT_DB_PATH) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._write_lock = threading.RLock()
         self._init_db()
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path, timeout=15.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+    def write_lock(self) -> Iterator[None]:
+        """Serializa operações compostas de escrita/deduplicação entre threads concorrentes."""
+        with self._write_lock:
+            yield
+
+    @contextmanager
+    def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        lock_ctx = self._write_lock if write else nullcontext()
+        with lock_ctx:
+            conn = sqlite3.connect(self.db_path, timeout=15.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA busy_timeout = 15000;")
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             # WAL melhora concorrência entre varredura em background (escrita) e UI/API (leitura)
             conn.execute("PRAGMA journal_mode = WAL;")
             conn.execute("PRAGMA synchronous = NORMAL;")
@@ -249,7 +260,7 @@ class JobStorage:
     # ---------- Scan Runs ----------
 
     def create_scan_run(self, run: ScanRun) -> int:
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             cur = conn.execute(
                 """
                 INSERT INTO scan_runs (
@@ -289,7 +300,7 @@ class JobStorage:
         total_filtered_out: int = 0,
         error_message: str | None = None,
     ) -> None:
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             conn.execute(
                 """
                 UPDATE scan_runs
@@ -383,7 +394,7 @@ class JobStorage:
     ) -> tuple[bool, int]:
         ts = ensure_tz(now or datetime.now(TZ)).isoformat()
         fingerprint = compute_job_fingerprint(job.company, job.title)
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             existing = conn.execute(
                 "SELECT id FROM jobs WHERE source = ? AND external_id = ?",
                 (job.source, job.external_id),
@@ -527,7 +538,7 @@ class JobStorage:
         params.append(ensure_tz(datetime.now(TZ)).isoformat())
         params.append(job_id)
 
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             conn.execute(f"UPDATE jobs SET {', '.join(updates)} WHERE id = ?", params)
         return self.get_job(job_id)
 
@@ -544,7 +555,7 @@ class JobStorage:
             params.append(source)
 
         where = " AND ".join(clauses)
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             cur = conn.execute(
                 f"UPDATE jobs SET status = ?, updated_at = ? WHERE {where}",
                 params,
@@ -552,7 +563,7 @@ class JobStorage:
             return int(cur.rowcount)
 
     def clear_jobs(self, *, source: str | None = None) -> int:
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             if source and source != "all":
                 cur = conn.execute("DELETE FROM jobs WHERE source = ?", (source,))
             else:
@@ -631,7 +642,7 @@ class JobStorage:
     def upsert_inhire_tenant(self, slug: str, display_name: str = "") -> dict[str, object]:
         clean = slug.strip().lower()
         now_iso = ensure_tz(datetime.now(TZ)).isoformat()
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             conn.execute(
                 """
                 INSERT INTO inhire_tenants (slug, display_name, enabled, created_at)
@@ -655,7 +666,7 @@ class JobStorage:
 
     def delete_inhire_tenant(self, slug: str) -> bool:
         clean = slug.strip().lower()
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             cur = conn.execute("DELETE FROM inhire_tenants WHERE slug = ?", (clean,))
             return cur.rowcount > 0
 
@@ -671,7 +682,7 @@ class JobStorage:
     ) -> int:
         ts = ensure_tz(ingested_at or datetime.now(TZ)).isoformat()
         payload_json = json.dumps(raw.to_raw_payload(), ensure_ascii=False)
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             cur = conn.execute(
                 """
                 INSERT INTO bronze_raw_jobs (
@@ -697,7 +708,7 @@ class JobStorage:
         bronze_id: int,
         processing_status: BronzeProcessingStatus,
     ) -> None:
-        with self._connect() as conn:
+        with self._connect(write=True) as conn:
             conn.execute(
                 "UPDATE bronze_raw_jobs SET processing_status = ? WHERE id = ?",
                 (processing_status.value, bronze_id),

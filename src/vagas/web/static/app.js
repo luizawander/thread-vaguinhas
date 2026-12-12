@@ -1,11 +1,18 @@
 const state = {
-  activeSource: "linkedin",
   sources: [],
   sourceTotals: { total: 0, new: 0 },
+  selectedSources: new Set(),
+  selectedInitialized: false,
+  filterSource: "all",
   jobs: [],
   runs: [],
   pollingTimer: null,
   threadMode: false,
+  isExtracting: false,
+  batchSources: [],
+  scanBySource: {},
+  activeScanSources: [],
+  lastScanSnapshot: null,
 };
 
 const LEVEL_LABELS = {
@@ -44,12 +51,17 @@ function twitterCharLength(text) {
   return len;
 }
 
+function formatTwoDigits(value) {
+  const num = Math.max(0, Number(value) || 0);
+  return String(num).padStart(2, "0");
+}
+
 function showToast(msg) {
   const el = document.getElementById("toast");
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(el._timer);
-  el._timer = setTimeout(() => el.classList.add("hidden"), 2800);
+  el._timer = setTimeout(() => el.classList.add("hidden"), 3200);
 }
 
 function formatDateTimeBR(isoStr) {
@@ -87,21 +99,17 @@ function initFallingPetals() {
   const layer = document.getElementById("petalsLayer");
   if (!layer) return;
 
-  // Formas orgânicas de pétalas/folhinhas fiéis à capa da Thread de Vaguinhas (lilás + azul pastel)
   const petalTemplates = [
-    // Pétala gota com sombra azulada (duo-tone como na capa)
     (main, shadow) => `
       <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
         <path d="M18 4C11 6 7 13 9 20C10.8 25.5 17 28 21.5 26C25 24.4 25.8 18.8 23.2 13.5C21.5 10 20.5 6.5 18 4Z" fill="${shadow}" opacity="0.65" transform="translate(2 1.5)"/>
         <path d="M17 3C10.2 5.4 6.4 12.2 8.4 19.2C10.2 24.8 16.2 27.2 20.6 25.2C24.2 23.5 25 18 22.3 12.8C20.5 9.2 19.5 5.8 17 3Z" fill="${main}"/>
       </svg>`,
-    // Folhinha curvada delicada
     (main, shadow) => `
       <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
         <path d="M6 22C11.5 21 16.5 17.8 20.5 13C23.5 9.4 25.2 6.8 26.5 4.8C27.2 10.5 25.4 17.5 20.6 22.2C16.2 26.5 10.4 26.8 6 22Z" fill="${shadow}" opacity="0.55" transform="translate(1.5 1.5)"/>
         <path d="M5 21C10.6 20 15.6 16.8 19.6 12C22.6 8.4 24.3 5.8 25.6 3.8C26.3 9.5 24.5 16.5 19.7 21.2C15.3 25.5 9.5 25.8 5 21Z" fill="${main}"/>
       </svg>`,
-    // Pétala coração suave
     (main) => `
       <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
         <path d="M16 27C10.5 23 6 18.2 6.2 12.8C6.4 8.6 9.8 6.4 13 7.4C14.7 7.9 15.8 9.2 16.4 10.8C17.4 8.8 19.3 7.2 21.6 7.5C24.8 7.9 26.4 11 25.6 14.8C24.5 19.8 20.2 23.6 16 27Z" fill="${main}"/>
@@ -128,13 +136,12 @@ function initFallingPetals() {
     const template = petalTemplates[i % petalTemplates.length];
     el.innerHTML = template(mainColor, shadowColor);
 
-    // Distribuição densa e orgânica por toda a largura superior
     const baseSlot = (i / count) * 98 + 1;
     const jitter = ((i * 29) % 9) - 4;
     const x = Math.max(0.5, Math.min(99, baseSlot + jitter));
-    const size = 12 + ((i * 11) % 16); // 12px a 27px
-    const duration = 9 + ((i * 7) % 11); // 9s a 19s
-    const delay = -(((i * 1.73) + (i % 5) * 0.9) % duration); // já começa bem povoado ao abrir
+    const size = 12 + ((i * 11) % 16);
+    const duration = 9 + ((i * 7) % 11);
+    const delay = -(((i * 1.73) + (i % 5) * 0.9) % duration);
     const rotStart = (i * 53) % 360;
     const swayMid = (i % 2 === 0 ? 1 : -1) * (14 + ((i * 9) % 26));
     const swayEnd = -swayMid * 0.85;
@@ -157,25 +164,51 @@ function initFallingPetals() {
   layer.replaceChildren(fragment);
 }
 
-function getActiveSourceObj() {
-  if (state.activeSource === "all") {
-    return {
-      id: "all",
-      name: "Todas as fontes",
-      description: "Visão consolidada de todos os sites cadastrados",
-      badge: "ALL",
-      color: "#694671",
-    };
+function getSourceDisplayName(sourceId) {
+  if (sourceId === "all") return "Todas as fontes";
+  const found = state.sources.find((s) => s.id === sourceId);
+  return found ? found.name : sourceId;
+}
+
+function getSourceIconMarkup(sourceId, fallbackBadge, wrapperClass = "source-card-icon") {
+  if (sourceId === "linkedin") {
+    return `
+      <span class="${wrapperClass} source-icon-linkedin" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none">
+          <rect x="2" y="2" width="20" height="20" rx="4.5" fill="currentColor" />
+          <path d="M8.35 10.2H5.9V17.8H8.35V10.2ZM7.12 6.3C6.33 6.3 5.7 6.93 5.7 7.7C5.7 8.48 6.33 9.1 7.12 9.1C7.9 9.1 8.54 8.48 8.54 7.7C8.54 6.93 7.9 6.3 7.12 6.3ZM18.1 13.26C18.1 11.08 16.94 9.95 15.1 9.95C13.88 9.95 13.22 10.62 12.88 11.14V10.2H10.45C10.48 10.86 10.45 17.8 10.45 17.8H12.88V13.56C12.88 13.32 12.9 13.09 12.97 12.92C13.16 12.45 13.6 11.97 14.34 11.97C15.3 11.97 15.72 12.7 15.72 13.76V17.8H18.15V13.26H18.1Z" fill="#ffffff" />
+        </svg>
+      </span>`;
   }
-  return (
-    state.sources.find((s) => s.id === state.activeSource) || {
-      id: state.activeSource,
-      name: state.activeSource,
-      description: "",
-      badge: "SRC",
-      color: "#1d9bf0",
-    }
-  );
+  if (sourceId === "indeed") {
+    return `
+      <span class="${wrapperClass} source-icon-indeed" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="12.6" cy="5.6" r="2.25" />
+          <path d="M11 10.2H14.2V20.1C14.2 20.58 13.82 20.95 13.35 20.95H11.85C11.38 20.95 11 20.58 11 20.1V10.2Z" />
+          <path d="M7.6 10.7C8.1 7.2 11.1 4.5 14.7 4.5C15.9 4.5 16.9 4.8 17.7 5.3C16.7 5.5 15.7 6 14.9 6.6C12.2 6.3 9.8 8 8.7 11C8.5 11.5 7.5 11.3 7.6 10.7Z" opacity="0.86" />
+        </svg>
+      </span>`;
+  }
+  if (sourceId === "inhire") {
+    return `
+      <span class="${wrapperClass} source-icon-inhire" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <rect x="3.4" y="5.8" width="3.3" height="12.4" rx="1" />
+          <path d="M9.6 5.8H12.9V10.6H17.3V5.8H20.6V18.2H17.3V13.4H12.9V18.2H9.6V5.8Z" />
+        </svg>
+      </span>`;
+  }
+  return `
+    <span class="${wrapperClass} source-icon-fallback" aria-hidden="true">
+      ${escapeHtml(fallbackBadge || "SRC")}
+    </span>`;
+}
+
+function getSelectedSourcesList() {
+  return state.sources
+    .map((s) => s.id)
+    .filter((id) => state.selectedSources.has(id));
 }
 
 async function loadSources() {
@@ -183,130 +216,144 @@ async function loadSources() {
   state.sources = data.sources || [];
   state.sourceTotals = data.totals || { total: 0, new: 0 };
 
+  if (!state.selectedInitialized) {
+    state.selectedSources = new Set(state.sources.map((s) => s.id));
+    state.selectedInitialized = true;
+  } else {
+    const validIds = new Set(state.sources.map((s) => s.id));
+    state.selectedSources = new Set(
+      [...state.selectedSources].filter((id) => validIds.has(id))
+    );
+  }
+
   if (
-    state.activeSource !== "all" &&
-    !state.sources.some((s) => s.id === state.activeSource) &&
-    state.sources.length
+    state.filterSource !== "all" &&
+    !state.sources.some((s) => s.id === state.filterSource)
   ) {
-    state.activeSource = state.sources[0].id;
+    state.filterSource = "all";
   }
 
-  renderSourceTabs();
-  updateActiveSourceHeader();
+  const hasInhire = state.sources.some((s) => s.id === "inhire");
+  document
+    .getElementById("toggleInhirePanelBtn")
+    .classList.toggle("hidden", !hasInhire);
+
+  document.getElementById("curationTotalCount").textContent =
+    state.sourceTotals.total ?? 0;
+
+  renderSourceSelectorCards();
+  renderSourceFilterBar();
 }
 
-function getSourceIconMarkup(sourceId, fallbackBadge) {
-  if (sourceId === "linkedin") {
-    return `
-      <span class="tab-icon-svg" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="currentColor">
-          <path d="M6.94 8.5H3.56V19.5H6.94V8.5ZM5.25 3.5C4.14 3.5 3.25 4.39 3.25 5.5C3.25 6.6 4.14 7.5 5.25 7.5C6.35 7.5 7.25 6.6 7.25 5.5C7.25 4.39 6.35 3.5 5.25 3.5ZM20.45 12.92C20.45 9.88 18.83 8.22 16.28 8.22C14.57 8.22 13.66 9.16 13.2 9.88V8.5H9.83C9.88 9.4 9.83 19.5 9.83 19.5H13.2V13.36C13.2 13.02 13.23 12.69 13.33 12.45C13.6 11.79 14.21 11.1 15.25 11.1C16.59 11.1 17.19 12.12 17.19 13.61V19.5H20.56V12.92H20.45Z"/>
-        </svg>
-      </span>`;
-  }
-  if (sourceId === "indeed") {
-    return `
-      <span class="tab-icon-svg" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="currentColor">
-          <circle cx="12.6" cy="5.4" r="2.3" />
-          <path d="M11 10.1H14.2V20.2C14.2 20.65 13.84 21 13.4 21H11.8C11.36 21 11 20.65 11 20.2V10.1Z" />
-          <path d="M7.6 10.6C8.1 7.1 11.1 4.4 14.7 4.4C15.9 4.4 16.9 4.7 17.7 5.2C16.7 5.4 15.7 5.9 14.9 6.5C12.2 6.2 9.8 7.9 8.7 10.9C8.5 11.4 7.5 11.2 7.6 10.6Z" opacity="0.82" />
-        </svg>
-      </span>`;
-  }
-  if (sourceId === "inhire") {
-    return `
-      <span class="tab-icon-svg" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="currentColor">
-          <rect x="4" y="6" width="3.2" height="12" rx="1.2" />
-          <path d="M10.2 6H13.4V10.6H16.8V6H20V18H16.8V13.4H13.4V18H10.2V6Z" />
-        </svg>
-      </span>`;
-  }
-  if (sourceId === "all") {
-    return `
-      <span class="tab-icon-svg" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3.5" y="3.5" width="7" height="7" rx="1.8" />
-          <rect x="13.5" y="3.5" width="7" height="7" rx="1.8" />
-          <rect x="3.5" y="13.5" width="7" height="7" rx="1.8" />
-          <rect x="13.5" y="13.5" width="7" height="7" rx="1.8" />
-        </svg>
-      </span>`;
-  }
-  return `<span class="tab-icon-fallback" aria-hidden="true">${escapeHtml(fallbackBadge || "SRC")}</span>`;
-}
+function renderSourceSelectorCards() {
+  const grid = document.getElementById("sourceSelectorGrid");
+  if (!grid) return;
 
-function renderSourceTabs() {
-  const nav = document.getElementById("sourceTabs");
-  const tabs = [
-    ...state.sources.map((src) => ({
-      id: src.id,
-      name: src.name,
-      badge: src.badge,
-      color: src.color,
-    })),
-    {
-      id: "all",
-      name: "Todas as fontes",
-      badge: "ALL",
-      color: "#694671",
-    },
-  ];
+  grid.innerHTML = state.sources
+    .map((src) => {
+      const isSelected = state.selectedSources.has(src.id);
+      const isRunning = state.activeScanSources.includes(src.id);
+      const classes = [
+        "source-select-card",
+        isSelected ? "is-selected" : "",
+        isRunning ? "is-running" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
 
-  nav.innerHTML = tabs
-    .map((t) => {
-      const activeClass = t.id === state.activeSource ? "active" : "";
+      const badgeContent = isRunning
+        ? '<span class="mini-spinner mini-spinner-xs"></span>'
+        : isSelected
+          ? `<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>`
+          : "";
+
+      const lastRunTitle = src.last_official_run
+        ? `Última busca oficial: ${formatDateTimeBR(src.last_official_run.window_end)}`
+        : "Nenhuma busca oficial ainda (últimas 72h na 1ª busca)";
+
       return `
         <button
           type="button"
-          class="source-tab ${activeClass}"
-          data-source="${escapeHtml(t.id)}"
-          style="--tab-color: ${escapeHtml(t.color)}"
-          title="${escapeHtml(t.name)}"
-          aria-label="${escapeHtml(t.name)}"
-          aria-pressed="${t.id === state.activeSource ? "true" : "false"}"
+          class="${classes}"
+          data-select-source="${escapeHtml(src.id)}"
+          aria-pressed="${isSelected ? "true" : "false"}"
+          title="${escapeHtml(src.name)} — ${escapeHtml(lastRunTitle)}"
+          ${state.isExtracting ? "disabled" : ""}
         >
-          ${getSourceIconMarkup(t.id, t.badge)}
+          <span class="source-check-badge" aria-hidden="true">${badgeContent}</span>
+          ${getSourceIconMarkup(src.id, src.badge, "source-card-icon")}
+          <span class="source-card-name">${escapeHtml(src.name)}</span>
         </button>`;
     })
     .join("");
+
+  updateSelectedSourcesFooter();
 }
 
-function updateActiveSourceHeader() {
-  const src = getActiveSourceObj();
-  const badgeEl = document.getElementById("activeSourceBadge");
-  badgeEl.textContent =
-    src.id === "all" ? "Modo consolidado: Todas as fontes" : `Fonte ativa: ${src.name}`;
-
-  const totalCount =
-    src.id === "all"
-      ? (state.sourceTotals.total ?? 0)
-      : (src.counts?.total ?? 0);
-  const countBadgeEl = document.getElementById("sourceJobsCountBadge");
-  if (countBadgeEl) {
-    countBadgeEl.textContent =
-      `${totalCount} ${totalCount === 1 ? "vaga achada" : "vagas achadas"}`;
-  }
-
-  document.getElementById("activeSourceDesc").textContent = src.description || "";
-  document.getElementById("runsSectionTitle").textContent =
-    src.id === "all"
-      ? "Histórico de Varreduras (Todas as fontes)"
-      : `Histórico de Varreduras · ${src.name}`;
-
+function updateSelectedSourcesFooter() {
+  const selected = getSelectedSourcesList();
+  const total = state.sources.length;
+  const countEl = document.getElementById("selectedSourcesCount");
+  const toggleBtn = document.getElementById("toggleAllSourcesBtn");
   const runBtn = document.getElementById("runScanBtn");
-  if (!runBtn.disabled) {
-    runBtn.textContent =
-      src.id === "all" ? "Buscar em todas as fontes" : `Buscar no ${src.name}`;
+
+  if (selected.length === 0) {
+    countEl.textContent = "Nenhuma fonte selecionada";
+  } else if (selected.length === 1) {
+    countEl.textContent = "1 fonte selecionada";
+  } else {
+    countEl.textContent = `${selected.length} fontes selecionadas`;
   }
 
-  const inhireSection = document.getElementById("inhireTenantsSection");
-  const isInhire = src.id === "inhire" && !state.threadMode;
-  inhireSection.classList.toggle("hidden", !isInhire);
-  if (isInhire) {
-    loadInhireTenants();
+  const allSelected = total > 0 && selected.length === total;
+  toggleBtn.textContent = allSelected ? "Desmarcar todas" : "Selecionar todas";
+  toggleBtn.disabled = state.isExtracting || total === 0;
+
+  if (!state.isExtracting) {
+    runBtn.disabled = selected.length === 0;
   }
+}
+
+function renderSourceFilterBar() {
+  const bar = document.getElementById("sourceFilterBar");
+  if (!bar) return;
+
+  const pills = [
+    {
+      id: "all",
+      name: "Todas as fontes",
+      count: state.sourceTotals.total ?? 0,
+      badge: "ALL",
+      showIcon: false,
+    },
+    ...state.sources.map((src) => ({
+      id: src.id,
+      name: src.name,
+      count: src.counts?.total ?? 0,
+      badge: src.badge,
+      showIcon: true,
+    })),
+  ];
+
+  bar.innerHTML = pills
+    .map((p) => {
+      const isActive = p.id === state.filterSource;
+      const iconHtml = p.showIcon
+        ? getSourceIconMarkup(p.id, p.badge, "source-filter-mini-icon")
+        : "";
+      return `
+        <button
+          type="button"
+          class="source-filter-pill ${isActive ? "active" : ""}"
+          data-filter-source="${escapeHtml(p.id)}"
+          aria-pressed="${isActive ? "true" : "false"}"
+        >
+          ${iconHtml}
+          <span>${escapeHtml(p.name)}</span>
+          <span class="source-filter-count">${p.count}</span>
+        </button>`;
+    })
+    .join("");
 }
 
 async function loadInhireTenants() {
@@ -366,51 +413,21 @@ async function removeInhireTenant(slug) {
   }
 }
 
-async function selectSource(sourceId) {
-  if (state.activeSource === sourceId) return;
-  state.activeSource = sourceId;
-  document.getElementById("filterRun").value = "";
-  renderSourceTabs();
-  updateActiveSourceHeader();
-  await Promise.all([loadWindowPreview(), loadStats(), loadRuns(), loadJobs()]);
-}
-
-async function loadWindowPreview() {
-  const mode = document.getElementById("scanModeSelect").value;
-  const hours = document.getElementById("customHoursInput").value;
-  const params = new URLSearchParams({ mode, source: state.activeSource });
-  if (mode === "custom" && hours) params.set("custom_hours", hours);
-
-  const data = await fetchJSON(`/api/window/preview?${params.toString()}`);
-  const win = data.window;
-  document.getElementById("windowPreviewText").textContent = win.label;
-
-  const last = data.last_official_run;
-  const lastInfo = document.getElementById("lastRunInfo");
-  const src = getActiveSourceObj();
-  if (last) {
-    lastInfo.textContent =
-      `Última busca oficial em ${src.name} (#${last.id}): terminou em ${formatDateTimeBR(last.window_end)} ` +
-      `· ${last.total_new} novas vagas`;
-  } else {
-    lastInfo.textContent =
-      `Nenhuma busca oficial registrada ainda para ${src.name} — usando as últimas 72h como janela inicial.`;
-  }
-}
-
 async function loadStats() {
-  const data = await fetchJSON(`/api/stats?source=${encodeURIComponent(state.activeSource)}`);
+  const data = await fetchJSON("/api/stats?source=all");
   const stats = data.jobs;
-  document.getElementById("statTotal").textContent = stats.total || 0;
-  document.getElementById("statNew").textContent = stats.by_status.new || 0;
-  document.getElementById("statApproved").textContent = stats.by_status.approved || 0;
-  updateScanUI(data.scan);
+  const approvedCount = stats.by_status.approved || 0;
+
+  document.getElementById("statTotal").textContent = formatTwoDigits(stats.total || 0);
+  document.getElementById("statNew").textContent = formatTwoDigits(stats.by_status.new || 0);
+  document.getElementById("statApproved").textContent = formatTwoDigits(approvedCount);
+  document.getElementById("threadApprovedBadge").textContent = String(approvedCount);
+
+  return data.scan;
 }
 
 async function loadRuns() {
-  const data = await fetchJSON(
-    `/api/runs?limit=25&source=${encodeURIComponent(state.activeSource)}`
-  );
+  const data = await fetchJSON("/api/runs?limit=30&source=all");
   state.runs = data.runs;
 
   const filterRun = document.getElementById("filterRun");
@@ -428,7 +445,7 @@ async function loadRuns() {
   const tbody = document.getElementById("runsTableBody");
   if (!state.runs.length) {
     tbody.innerHTML =
-      '<tr><td colspan="9" class="muted">Nenhuma varredura realizada ainda para esta fonte.</td></tr>';
+      '<tr><td colspan="9" class="muted">Nenhuma varredura realizada ainda.</td></tr>';
     return;
   }
   tbody.innerHTML = state.runs
@@ -451,7 +468,7 @@ async function loadRuns() {
 
 function currentFilterParams() {
   const params = new URLSearchParams();
-  params.set("source", state.activeSource);
+  params.set("source", state.filterSource);
   params.set("level", document.getElementById("filterLevel").value);
   params.set("work_mode", document.getElementById("filterMode").value);
   params.set("status", document.getElementById("filterStatus").value);
@@ -462,28 +479,47 @@ function currentFilterParams() {
   return params;
 }
 
-async function loadJobs() {
+function updateExportLink() {
   const params = currentFilterParams();
   document.getElementById("exportCsvBtn").href = `/api/jobs/export.csv?${params.toString()}`;
+}
 
+async function loadJobs() {
+  updateExportLink();
+
+  // Enquanto houver extração em andamento, mantém as vagas ocultas até TODOS os sites terminarem
+  if (state.isExtracting) {
+    renderExtractionState();
+    return;
+  }
+
+  const params = currentFilterParams();
   const data = await fetchJSON(`/api/jobs?${params.toString()}`);
   state.jobs = data.jobs;
-  const src = getActiveSourceObj();
+
+  const sourceLabel = getSourceDisplayName(state.filterSource);
   document.getElementById("resultsCount").textContent =
-    `${data.count} ${data.count === 1 ? "vaga" : "vagas"} em ${src.name}`;
+    state.filterSource === "all"
+      ? `${data.count} ${data.count === 1 ? "vaga" : "vagas"}`
+      : `${data.count} ${data.count === 1 ? "vaga" : "vagas"} em ${sourceLabel}`;
+
   renderJobs();
 }
 
 function renderJobs() {
   const list = document.getElementById("jobsList");
-  const src = getActiveSourceObj();
+  if (state.isExtracting) {
+    return;
+  }
+
   if (!state.jobs.length) {
-    const actionLabel =
-      src.id === "all" ? "Buscar em todas as fontes" : `Buscar no ${src.name}`;
+    const sourceLabel = getSourceDisplayName(state.filterSource);
+    const scopeText =
+      state.filterSource === "all" ? "com os filtros atuais" : `em ${sourceLabel} com os filtros atuais`;
     list.innerHTML = `
       <div class="empty-state">
-        <p><strong>Nenhuma vaga encontrada em ${escapeHtml(src.name)} com os filtros atuais.</strong></p>
-        <p>Clique em <em>"${escapeHtml(actionLabel)}"</em> para varrer ou ajuste os filtros acima.</p>
+        <p><strong>Nenhuma vaga encontrada ${escapeHtml(scopeText)}.</strong></p>
+        <p>Selecione as fontes acima e clique em <em>"Buscar vagas"</em> ou ajuste os filtros.</p>
       </div>`;
     return;
   }
@@ -548,67 +584,142 @@ function renderJobs() {
     .join("");
 }
 
-function updateScanUI(scan) {
-  const btn = document.getElementById("runScanBtn");
-  const bar = document.getElementById("scanProgressBar");
-  const txt = document.getElementById("scanProgressText");
-  const src = getActiveSourceObj();
+function renderExtractionState() {
+  const loadingSection = document.getElementById("extractionLoadingState");
+  const jobsList = document.getElementById("jobsList");
+  const resultsHeader = document.getElementById("resultsHeader");
+  const runBtn = document.getElementById("runScanBtn");
+  const runBtnLabel = document.getElementById("runScanBtnLabel");
+  const progressContainer = document.getElementById("extractionSourcesProgress");
 
-  if (scan.running) {
-    btn.disabled = true;
-    btn.textContent = "Buscando...";
-    bar.classList.remove("hidden");
-    txt.textContent = scan.progress || "Executando varredura...";
-    startPollingScan();
+  if (state.isExtracting) {
+    loadingSection.classList.remove("hidden");
+    jobsList.classList.add("hidden");
+    resultsHeader.classList.add("hidden");
+    runBtn.disabled = true;
+    runBtnLabel.textContent = "Buscando vagas...";
+
+    const trackedSources = state.batchSources.length
+      ? state.batchSources
+      : state.activeScanSources;
+
+    progressContainer.innerHTML = trackedSources
+      .map((srcId) => {
+        const st = state.scanBySource[srcId];
+        const isRunning = state.activeScanSources.includes(srcId) || Boolean(st?.running);
+        const hasError = !isRunning && Boolean(st?.last_error);
+        const isDone = !isRunning && !hasError;
+        const chipClass = hasError ? "is-error" : isDone ? "is-done" : "";
+
+        const statusIndicator = isRunning
+          ? '<span class="mini-spinner"></span>'
+          : hasError
+            ? '<span aria-hidden="true">⚠</span>'
+            : '<span aria-hidden="true">✓</span>';
+
+        const statusText = isRunning
+          ? st?.progress || "Extraindo..."
+          : hasError
+            ? st.last_error
+            : "Concluído";
+
+        return `
+          <div class="extraction-source-chip ${chipClass}">
+            ${statusIndicator}
+            <strong>${escapeHtml(getSourceDisplayName(srcId))}</strong>
+            <span class="extraction-chip-status" title="${escapeHtml(statusText)}">${escapeHtml(statusText)}</span>
+          </div>`;
+      })
+      .join("");
   } else {
-    btn.disabled = false;
-    btn.textContent =
-      src.id === "all" ? "Buscar em todas as fontes" : `Buscar no ${src.name}`;
-    if (scan.progress && scan.progress !== "Ocioso") {
-      bar.classList.remove("hidden");
-      bar.querySelector(".spinner").classList.add("hidden");
-      txt.textContent = scan.progress;
-    } else {
-      bar.classList.add("hidden");
-    }
+    loadingSection.classList.add("hidden");
+    jobsList.classList.remove("hidden");
+    resultsHeader.classList.remove("hidden");
+    runBtnLabel.textContent = "Buscar vagas";
+    runBtn.disabled = getSelectedSourcesList().length === 0;
   }
+
+  renderSourceSelectorCards();
+}
+
+function applyScanSnapshot(scan) {
+  if (!scan) return;
+  state.lastScanSnapshot = scan;
+  state.scanBySource = scan.by_source && typeof scan.by_source === "object" ? scan.by_source : {};
+  state.activeScanSources = Array.isArray(scan.active_sources) ? scan.active_sources : [];
 }
 
 function startPollingScan() {
   if (state.pollingTimer) return;
-  const bar = document.getElementById("scanProgressBar");
-  bar.querySelector(".spinner").classList.remove("hidden");
 
   state.pollingTimer = setInterval(async () => {
     try {
-      const scan = await fetchJSON("/api/scan/status");
-      document.getElementById("scanProgressText").textContent = scan.progress;
-      if (!scan.running) {
-        clearInterval(state.pollingTimer);
-        state.pollingTimer = null;
-        updateScanUI(scan);
-        await Promise.all([
-          loadSources(),
-          loadStats(),
-          loadRuns(),
-          loadWindowPreview(),
-          loadJobs(),
-        ]);
-        showToast(scan.last_error ? `Erro: ${scan.last_error}` : "Varredura finalizada!");
+      const scan = await fetchJSON("/api/scan/status?source=all");
+      applyScanSnapshot(scan);
+
+      const stillRunning = Boolean(scan.running) || state.activeScanSources.length > 0;
+      if (stillRunning) {
+        state.isExtracting = true;
+        for (const srcId of state.activeScanSources) {
+          if (!state.batchSources.includes(srcId)) {
+            state.batchSources.push(srcId);
+          }
+        }
+        renderExtractionState();
+        return;
       }
-    } catch (e) {
-      console.error(e);
+
+      // Todos os sites selecionados terminaram todas as etapas!
+      clearInterval(state.pollingTimer);
+      state.pollingTimer = null;
+
+      const finishedBatch = [...state.batchSources];
+      const bySource = state.scanBySource || {};
+
+      // Carrega todos os dados consolidados antes de liberar a exibição das vagas
+      await Promise.all([loadSources(), loadStats(), loadRuns()]);
+
+      state.isExtracting = false;
+      state.batchSources = [];
+      renderExtractionState();
+
+      await loadJobs();
+      if (state.threadMode) {
+        await loadThreadPreview();
+      }
+
+      const errors = finishedBatch
+        .filter((id) => bySource[id]?.last_error)
+        .map((id) => `${getSourceDisplayName(id)}: ${bySource[id].last_error}`);
+
+      if (errors.length > 0) {
+        showToast(`Extração finalizada com aviso — ${errors.join(" · ")}`);
+      } else {
+        showToast("Extração concluída em todas as fontes selecionadas!");
+      }
+    } catch (err) {
+      console.error(err);
     }
   }, 1500);
 }
 
 async function triggerScan() {
+  const selected = getSelectedSourcesList();
+  if (!selected.length) {
+    showToast("Selecione pelo menos uma fonte para buscar.");
+    return;
+  }
+
   const mode = document.getElementById("scanModeSelect").value;
   const customHours = parseFloat(document.getElementById("customHoursInput").value) || null;
   const pages = parseInt(document.getElementById("pagesPerQuerySelect").value, 10) || 2;
   const isOfficial = document.getElementById("isOfficialCheckbox").checked;
-  const sources = state.activeSource === "all" ? null : [state.activeSource];
-  const src = getActiveSourceObj();
+
+  // Ativa imediatamente o carregamento global e oculta a lista até todos terminarem
+  state.isExtracting = true;
+  state.batchSources = [...selected];
+  state.activeScanSources = [...selected];
+  renderExtractionState();
 
   try {
     const res = await fetchJSON("/api/scan", {
@@ -617,15 +728,45 @@ async function triggerScan() {
         mode,
         custom_hours: mode === "custom" ? customHours : null,
         is_official: isOfficial,
-        sources,
+        sources: selected,
         pages_per_query: pages,
         fetch_details: true,
       }),
     });
-    updateScanUI(res.scan);
-    showToast(`Varredura iniciada em ${src.name}!`);
+
+    applyScanSnapshot(res.scan);
+    renderExtractionState();
+
+    const names = selected.map(getSourceDisplayName).join(", ");
+    showToast(`Busca iniciada em: ${names}`);
+    startPollingScan();
   } catch (err) {
     showToast(err.message);
+    try {
+      const scan = await fetchJSON("/api/scan/status?source=all");
+      applyScanSnapshot(scan);
+      const stillRunning = Boolean(scan.running) || state.activeScanSources.length > 0;
+      state.isExtracting = stillRunning;
+      if (!stillRunning) {
+        state.batchSources = [];
+      } else {
+        startPollingScan();
+      }
+    } catch {
+      state.isExtracting = false;
+      state.batchSources = [];
+    }
+    renderExtractionState();
+  }
+}
+
+async function selectFilterSource(sourceId) {
+  if (state.filterSource === sourceId) return;
+  state.filterSource = sourceId;
+  renderSourceFilterBar();
+  await loadJobs();
+  if (state.threadMode) {
+    await loadThreadPreview();
   }
 }
 
@@ -694,21 +835,19 @@ function updateTextareaCounter(jobId, text) {
 function setThreadMode(isOpen) {
   state.threadMode = isOpen;
   document.getElementById("threadSection").classList.toggle("hidden", !isOpen);
-  document.getElementById("sourceTabs").classList.toggle("hidden", isOpen);
-  document.getElementById("actionsMenu").classList.toggle("hidden", isOpen);
   document.getElementById("exitThreadBtn").classList.toggle("hidden", !isOpen);
   document.getElementById("scanPanel").classList.toggle("hidden", isOpen);
   if (isOpen) {
     document.getElementById("inhireTenantsSection").classList.add("hidden");
     document.getElementById("runsSection").classList.add("hidden");
-  } else {
-    updateActiveSourceHeader();
   }
 }
 
 async function clearJobs() {
-  const src = getActiveSourceObj();
-  const label = src.id === "all" ? "todas as fontes" : src.name;
+  const label =
+    state.filterSource === "all"
+      ? "todas as fontes"
+      : getSourceDisplayName(state.filterSource);
   if (!window.confirm(`Limpar todas as vagas coletadas de ${label}?`)) {
     return;
   }
@@ -717,7 +856,7 @@ async function clearJobs() {
   btn.disabled = true;
   try {
     const res = await fetchJSON(
-      `/api/jobs?source=${encodeURIComponent(state.activeSource)}`,
+      `/api/jobs?source=${encodeURIComponent(state.filterSource)}`,
       { method: "DELETE" }
     );
     await Promise.all([loadSources(), loadStats(), loadJobs()]);
@@ -740,7 +879,7 @@ async function clearApprovedJobs() {
   btn.disabled = true;
   try {
     const res = await fetchJSON(
-      `/api/jobs/clear-approved?source=${encodeURIComponent(state.activeSource)}`,
+      `/api/jobs/clear-approved?source=${encodeURIComponent(state.filterSource)}`,
       { method: "POST" }
     );
     await Promise.all([loadSources(), loadStats(), loadJobs(), loadThreadPreview()]);
@@ -756,117 +895,6 @@ async function clearApprovedJobs() {
   } finally {
     btn.disabled = false;
   }
-}
-
-function setActionsMenuOpen(isOpen) {
-  const btn = document.getElementById("actionsMenuBtn");
-  const dropdown = document.getElementById("actionsDropdown");
-  if (!btn || !dropdown) return;
-  dropdown.classList.toggle("hidden", !isOpen);
-  btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
-}
-
-function bindEvents() {
-  const menuBtn = document.getElementById("actionsMenuBtn");
-  const menuContainer = document.getElementById("actionsMenu");
-  if (menuBtn && menuContainer) {
-    menuBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const isOpen = menuBtn.getAttribute("aria-expanded") === "true";
-      setActionsMenuOpen(!isOpen);
-    });
-    document.addEventListener("click", (e) => {
-      if (!menuContainer.contains(e.target)) {
-        setActionsMenuOpen(false);
-      }
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        setActionsMenuOpen(false);
-      }
-    });
-    document.getElementById("exportCsvBtn").addEventListener("click", () => {
-      setActionsMenuOpen(false);
-    });
-  }
-
-  document.getElementById("sourceTabs").addEventListener("click", (e) => {
-    const tab = e.target.closest("button[data-source]");
-    if (tab) {
-      selectSource(tab.dataset.source);
-    }
-  });
-
-  document.getElementById("scanModeSelect").addEventListener("change", (e) => {
-    document
-      .getElementById("customHoursField")
-      .classList.toggle("hidden", e.target.value !== "custom");
-    loadWindowPreview();
-  });
-  document.getElementById("customHoursInput").addEventListener("change", loadWindowPreview);
-  document.getElementById("clearJobsBtn").addEventListener("click", clearJobs);
-  document.getElementById("runScanBtn").addEventListener("click", triggerScan);
-
-  document.getElementById("toggleRunsBtn").addEventListener("click", () => {
-    setActionsMenuOpen(false);
-    document.getElementById("runsSection").classList.toggle("hidden");
-  });
-  document.getElementById("closeRunsBtn").addEventListener("click", () => {
-    document.getElementById("runsSection").classList.add("hidden");
-  });
-
-  document.getElementById("openThreadBtn").addEventListener("click", async () => {
-    setActionsMenuOpen(false);
-    setThreadMode(true);
-    await loadThreadPreview();
-  });
-  document.getElementById("exitThreadBtn").addEventListener("click", () => {
-    setThreadMode(false);
-  });
-  document.getElementById("clearApprovedBtn").addEventListener("click", clearApprovedJobs);
-  document.getElementById("threadStatusSelect").addEventListener("change", loadThreadPreview);
-  document.getElementById("threadTweetsList").addEventListener("click", async (e) => {
-    const btn = e.target.closest("button[data-copy-thread]");
-    if (!btn) return;
-    const idx = btn.dataset.copyThread;
-    const ta = document.querySelector(`textarea[data-thread-idx="${idx}"]`);
-    if (ta) {
-      await navigator.clipboard.writeText(ta.value);
-      showToast(`Tweet ${idx} da thread copiado!`);
-    }
-  });
-
-  document.getElementById("toggleTenantsListBtn").addEventListener("click", (e) => {
-    const list = document.getElementById("inhireTenantsList");
-    const isHidden = list.classList.toggle("hidden");
-    e.target.textContent = isHidden ? "Mostrar empresas" : "Ocultar empresas";
-  });
-  document.getElementById("addInhireTenantBtn").addEventListener("click", addInhireTenant);
-  document.getElementById("inhireTenantInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") addInhireTenant();
-  });
-  document.getElementById("inhireTenantsList").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-remove-tenant]");
-    if (btn) removeInhireTenant(btn.dataset.removeTenant);
-  });
-
-  let searchDebounce = null;
-  document.getElementById("searchInput").addEventListener("input", () => {
-    clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(loadJobs, 250);
-  });
-
-  for (const id of ["filterLevel", "filterMode", "filterStatus", "filterRun"]) {
-    document.getElementById(id).addEventListener("change", loadJobs);
-  }
-
-  const jobsList = document.getElementById("jobsList");
-  jobsList.addEventListener("click", handleCardClick);
-  jobsList.addEventListener("input", (e) => {
-    if (e.target.matches("textarea.tweet-textarea")) {
-      updateTextareaCounter(Number(e.target.dataset.id), e.target.value);
-    }
-  });
 }
 
 async function loadThreadPreview() {
@@ -903,11 +931,148 @@ async function loadThreadPreview() {
     .join("");
 }
 
+function bindEvents() {
+  // Seleção das fontes para extração (01 · Fontes da Extração)
+  document.getElementById("sourceSelectorGrid").addEventListener("click", (e) => {
+    if (state.isExtracting) return;
+    const card = e.target.closest("button[data-select-source]");
+    if (!card) return;
+    const srcId = card.dataset.selectSource;
+    if (state.selectedSources.has(srcId)) {
+      state.selectedSources.delete(srcId);
+    } else {
+      state.selectedSources.add(srcId);
+    }
+    renderSourceSelectorCards();
+  });
+
+  document.getElementById("toggleAllSourcesBtn").addEventListener("click", () => {
+    if (state.isExtracting) return;
+    const allSelected =
+      state.sources.length > 0 && state.selectedSources.size === state.sources.length;
+    if (allSelected) {
+      state.selectedSources.clear();
+    } else {
+      state.selectedSources = new Set(state.sources.map((s) => s.id));
+    }
+    renderSourceSelectorCards();
+  });
+
+  // Painel expansível de empresas InHire
+  document.getElementById("toggleInhirePanelBtn").addEventListener("click", () => {
+    const panel = document.getElementById("inhireTenantsSection");
+    const willShow = panel.classList.contains("hidden");
+    panel.classList.toggle("hidden", !willShow);
+    if (willShow) {
+      loadInhireTenants();
+    }
+  });
+  document.getElementById("closeInhirePanelBtn").addEventListener("click", () => {
+    document.getElementById("inhireTenantsSection").classList.add("hidden");
+  });
+
+  // Configuração da busca (02 · Configurar Busca)
+  document.getElementById("scanModeSelect").addEventListener("change", (e) => {
+    const isCustom = e.target.value === "custom";
+    document.getElementById("customHoursField").classList.toggle("hidden", !isCustom);
+    document
+      .querySelector(".config-fields-grid")
+      .classList.toggle("has-custom-hours", isCustom);
+  });
+
+  document.getElementById("runScanBtn").addEventListener("click", triggerScan);
+
+  // Filtro de fonte na curadoria (mesma tela)
+  document.getElementById("sourceFilterBar").addEventListener("click", (e) => {
+    const pill = e.target.closest("button[data-filter-source]");
+    if (pill) {
+      selectFilterSource(pill.dataset.filterSource);
+    }
+  });
+
+  // Ações de curadoria
+  document.getElementById("toggleRunsBtn").addEventListener("click", () => {
+    document.getElementById("runsSection").classList.toggle("hidden");
+  });
+  document.getElementById("closeRunsBtn").addEventListener("click", () => {
+    document.getElementById("runsSection").classList.add("hidden");
+  });
+
+  document.getElementById("openThreadBtn").addEventListener("click", async () => {
+    setThreadMode(true);
+    await loadThreadPreview();
+  });
+  document.getElementById("exitThreadBtn").addEventListener("click", () => {
+    setThreadMode(false);
+  });
+
+  document.getElementById("clearJobsBtn").addEventListener("click", clearJobs);
+  document.getElementById("clearApprovedBtn").addEventListener("click", clearApprovedJobs);
+  document.getElementById("threadStatusSelect").addEventListener("change", loadThreadPreview);
+  document.getElementById("threadTweetsList").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-copy-thread]");
+    if (!btn) return;
+    const idx = btn.dataset.copyThread;
+    const ta = document.querySelector(`textarea[data-thread-idx="${idx}"]`);
+    if (ta) {
+      await navigator.clipboard.writeText(ta.value);
+      showToast(`Tweet ${idx} da thread copiado!`);
+    }
+  });
+
+  // Empresas InHire
+  document.getElementById("toggleTenantsListBtn").addEventListener("click", (e) => {
+    const list = document.getElementById("inhireTenantsList");
+    const isHidden = list.classList.toggle("hidden");
+    e.target.textContent = isHidden ? "Mostrar empresas" : "Ocultar empresas";
+  });
+  document.getElementById("addInhireTenantBtn").addEventListener("click", addInhireTenant);
+  document.getElementById("inhireTenantInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") addInhireTenant();
+  });
+  document.getElementById("inhireTenantsList").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-remove-tenant]");
+    if (btn) removeInhireTenant(btn.dataset.removeTenant);
+  });
+
+  // Filtros avançados
+  let searchDebounce = null;
+  document.getElementById("searchInput").addEventListener("input", () => {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(loadJobs, 250);
+  });
+
+  for (const id of ["filterLevel", "filterMode", "filterStatus", "filterRun"]) {
+    document.getElementById(id).addEventListener("change", loadJobs);
+  }
+
+  // Cards de vagas
+  const jobsList = document.getElementById("jobsList");
+  jobsList.addEventListener("click", handleCardClick);
+  jobsList.addEventListener("input", (e) => {
+    if (e.target.matches("textarea.tweet-textarea")) {
+      updateTextareaCounter(Number(e.target.dataset.id), e.target.value);
+    }
+  });
+}
+
 async function init() {
   initFallingPetals();
   bindEvents();
   await loadSources();
-  await Promise.all([loadWindowPreview(), loadStats(), loadRuns(), loadJobs()]);
+  const [scan] = await Promise.all([loadStats(), loadRuns()]);
+  applyScanSnapshot(scan);
+
+  const stillRunning = Boolean(scan?.running) || state.activeScanSources.length > 0;
+  if (stillRunning) {
+    state.isExtracting = true;
+    state.batchSources = [...state.activeScanSources];
+    renderExtractionState();
+    startPollingScan();
+  } else {
+    renderExtractionState();
+    await loadJobs();
+  }
 }
 
 init();

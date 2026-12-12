@@ -42,8 +42,9 @@ def list_runs(
 @router.get("/scan/status", response_model=ScanStatusSchema)
 def get_scan_status(
     scan_state: Annotated[ScanStateManager, Depends(get_scan_state)],
+    source: ValidatedSourceFilter,
 ) -> ScanStatusSchema:
-    return scan_state.snapshot()
+    return scan_state.snapshot(source=source)
 
 
 @router.post("/scan", response_model=TriggerScanResponse)

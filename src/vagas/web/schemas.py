@@ -96,6 +96,15 @@ class ScanRunSchema(BaseModel):
         )
 
 
+class SourceScanStatusSchema(BaseModel):
+    source: str
+    running: bool
+    progress: str
+    last_error: str | None = None
+    last_run_id: int | None = None
+    started_at: str | None = None
+
+
 class ScanStatusSchema(BaseModel):
     running: bool
     progress: str
@@ -103,6 +112,7 @@ class ScanStatusSchema(BaseModel):
     last_run_id: int | None = None
     started_at: str | None = None
     active_sources: list[str] = Field(default_factory=list)
+    by_source: dict[str, SourceScanStatusSchema] = Field(default_factory=dict)
 
 
 class SourceCountsSchema(BaseModel):
